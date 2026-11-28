@@ -1,0 +1,30 @@
+[theme]
+showSidebarBorder = true
+baseFontSize = 15
+baseRadius = "0.625rem"
+buttonRadius = "0.5rem"
+font = "'Plus Jakarta Sans':https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap, sans-serif"
+
+[theme.light]
+primaryColor = "#0F766E"
+backgroundColor = "#FBFBF9"
+secondaryBackgroundColor = "#F1F5F4"
+textColor = "#1A1D1F"
+borderColor = "#DCE4E2"
+
+[theme.light.sidebar]
+backgroundColor = "#F1F5F4"
+secondaryBackgroundColor = "#FFFFFF"
+borderColor = "#DCE4E2"
+
+[theme.dark]
+primaryColor = "#0F766E"
+backgroundColor = "#0F1419"
+secondaryBackgroundColor = "#182026"
+textColor = "#EDF2F7"
+borderColor = "#2A3640"
+
+[theme.dark.sidebar]
+backgroundColor = "#141B21"
+secondaryBackgroundColor = "#1E2830"
+borderColor = "#2A3640"

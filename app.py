@@ -20,6 +20,8 @@ import hashlib
 import html
 import io
 import json
+import re
+import textwrap
 import time
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,7 @@ from rag_engine import FALLBACK_MODELS, evaluate_citizen, extract_citizen_profil
 
 st.set_page_config(
     page_title="CivicRAG — Bilingual Scheme & Document Engine",
+    page_icon=":material/account_balance:",
     layout="wide",
 )
 
@@ -60,21 +63,22 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_indexing": "Uploading and indexing '{filename}' into File Search Store...",
         "sidebar_indexed_ok": "Indexed '{filename}' successfully.",
         "sidebar_index_fail": "Failed to index '{filename}': {error}",
-        "sidebar_presets_heading": "One-Click Demo Presets",
+        "sidebar_presets_heading": "One-Click Demo Cases",
+        "system_info_expander": "System & Model Info",
         # Speak or Ask First card
         "voice_card_heading": "Speak or Ask First",
         "voice_card_subheading": "Record your question or type it — get your eligibility answer in one click.",
-        "voice_label": "🎙️ Record your question (Tamil, Tanglish, or English)",
+        "voice_label": ":material/mic: Record your question (Tamil, Tanglish, or English)",
         "quick_ask_label": "Or type your question here",
         "quick_ask_placeholder": (
             "e.g. I am Arun from Erode, age 26, carpenter, monthly income ₹10,000. "
             "Can I get a Vishwakarma loan?"
         ),
         "btn_check_eligibility": "Check Eligibility from Voice / Message",
-        "btn_clear": "🔄 Clear / New Citizen",
+        "btn_clear": "Clear",
         "warn_no_input": "Please record your voice or type a question first.",
         # Understood Details strip
-        "understood_heading": "✅ Understood Details",
+        "understood_heading": "Understood Details",
         "understood_transcript": "Heard",
         "understood_name": "Name",
         "understood_age": "Age",
@@ -83,7 +87,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "understood_income": "Annual Income",
         "understood_unspecified": "Not mentioned",
         # Collapsible details drawer
-        "details_expander": "✏️ Review / Edit Citizen Details",
+        "details_expander": "Review / Edit Citizen Details",
         # Citizen Intake Form (inside drawer)
         "form_heading": "Citizen Intake Form",
         "label_name": "Full Name",
@@ -97,7 +101,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "btn_analyze": "Re-check with Edited Details",
         "btn_analyze_primary": "Analyze Eligibility & Draft Documents",
         "chk_force_fresh": "Force Fresh API Call",
-        "warn_empty_query": "Please enter a citizen query (or select a Demo Preset in the sidebar).",
+        "warn_empty_query": "Please enter a citizen query (or select a Demo Case in the sidebar).",
         # Income toggle
         "income_toggle_monthly": "Monthly (₹/mo)",
         "income_toggle_yearly": "Yearly (₹/yr)",
@@ -106,10 +110,10 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "right_heading": "Grounded Decision & Automated Workflow",
         "idle_banner": (
             "Record your voice or type your question above and press **Check Eligibility** — "
-            "or click a Demo Preset in the sidebar."
+            "or click a Demo Case in the sidebar."
         ),
-        "eval_fail": "⚠️ Evaluation failed: {error}",
-        "cache_badge": "✓ Cached run — 0 API calls",
+        "eval_fail": "Evaluation failed: {error}",
+        "cache_badge": "Cached run — 0 API calls",
         "verdict_label": "Verdict",
         "matched_scheme_label": "Matched Scheme",
         "model_label": "Model",
@@ -134,10 +138,10 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_complete": "Analysis complete",
         "status_failed": "Analysis failed",
         # Voice-out (TTS)
-        "btn_listen_ta": "🔊 தமிழில் கேளுங்கள்",
-        "btn_listen_en": "🔊 Listen in English",
+        "btn_listen_ta": "தமிழில் கேளுங்கள்",
+        "btn_listen_en": "Listen in English",
         "tts_warning": (
-            "⚠️ Voice playback is temporarily unavailable (rate-limited or offline). / "
+            "Voice playback is temporarily unavailable (rate-limited or offline). / "
             "குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை."
         ),
         "tts_audio_alt_ta": "Tamil voice summary of the eligibility verdict",
@@ -165,20 +169,21 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_indexed_ok": "'{filename}' வெற்றிகரமாக பதிவு செய்யப்பட்டது.",
         "sidebar_index_fail": "'{filename}' பதிவு தோல்வி: {error}",
         "sidebar_presets_heading": "ஒரே கிளிக் டெமோ மாதிரிகள்",
+        "system_info_expander": "கணினி & மாடல் விவரங்கள்",
         # Speak or Ask First card
         "voice_card_heading": "முதலில் பேசுங்கள் அல்லது கேளுங்கள்",
         "voice_card_subheading": "உங்கள் கேள்வியை பதிவு செய்யுங்கள் அல்லது தட்டச்சு செய்யுங்கள் — ஒரே கிளிக்கில் தகுதி பதில் பெறுங்கள்.",
-        "voice_label": "🎙️ உங்கள் கேள்வியை பதிவு செய்யுங்கள் (தமிழ், Tanglish, அல்லது English)",
+        "voice_label": ":material/mic: உங்கள் கேள்வியை பதிவு செய்யுங்கள் (தமிழ், Tanglish, அல்லது English)",
         "quick_ask_label": "அல்லது உங்கள் கேள்வியை இங்கே தட்டச்சு செய்யுங்கள்",
         "quick_ask_placeholder": (
             "எ.கா. நான் ஈரோடு அருண், வயது 26, தச்சர், மாதம் ₹10,000 வருமானம். "
             "விஸ்வகர்மா கடன் கிடைக்குமா?"
         ),
         "btn_check_eligibility": "குரல் / கேள்வி மூலம் தகுதி சரிபார்க்கவும்",
-        "btn_clear": "🔄 அழித்து புதிதாகத் தொடங்கு",
+        "btn_clear": "அழி",
         "warn_no_input": "முதலில் உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வி தட்டச்சு செய்யுங்கள்.",
         # Understood Details strip
-        "understood_heading": "✅ புரிந்த விவரங்கள்",
+        "understood_heading": "புரிந்த விவரங்கள்",
         "understood_transcript": "கேட்டது",
         "understood_name": "பெயர்",
         "understood_age": "வயது",
@@ -187,7 +192,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "understood_income": "ஆண்டு வருமானம்",
         "understood_unspecified": "குறிப்பிடவில்லை",
         # Collapsible details drawer
-        "details_expander": "✏️ விவரங்களை சரிபார்க்கவும் / திருத்தவும்",
+        "details_expander": "விவரங்களை சரிபார்க்கவும் / திருத்தவும்",
         # Citizen Intake Form (inside drawer)
         "form_heading": "குடிமகன் விண்ணப்ப படிவம்",
         "label_name": "முழுப் பெயர்",
@@ -213,8 +218,8 @@ UI_TEXT: dict[str, dict[str, str]] = {
             "பிறகு **தகுதி சரிபார்க்கவும்** பொத்தானை அழுத்தவும் — "
             "அல்லது பக்கப்பட்டியில் டெமோ மாதிரியை தேர்ந்தெடுக்கவும்."
         ),
-        "eval_fail": "⚠️ சரிபார்ப்பு தோல்வி: {error}",
-        "cache_badge": "✓ நினைவகத்திலிருந்து — 0 API அழைப்புகள்",
+        "eval_fail": "சரிபார்ப்பு தோல்வி: {error}",
+        "cache_badge": "நினைவகத்திலிருந்து — 0 API அழைப்புகள்",
         "verdict_label": "முடிவு",
         "matched_scheme_label": "பொருத்தமான திட்டம்",
         "model_label": "மாடல்",
@@ -239,10 +244,10 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_complete": "பகுப்பாய்வு முடிந்தது",
         "status_failed": "பகுப்பாய்வு தோல்வி",
         # Voice-out (TTS)
-        "btn_listen_ta": "🔊 தமிழில் கேளுங்கள்",
-        "btn_listen_en": "🔊 Listen in English",
+        "btn_listen_ta": "தமிழில் கேளுங்கள்",
+        "btn_listen_en": "Listen in English",
         "tts_warning": (
-            "⚠️ குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை (இணைய இணைப்பு அல்லது வரம்பு). / "
+            "குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை (இணைய இணைப்பு அல்லது வரம்பு). / "
             "Voice playback is temporarily unavailable."
         ),
         "tts_audio_alt_ta": "தகுதி முடிவின் தமிழ் குரல் விளக்கம்",
@@ -373,13 +378,74 @@ DEMO_PRESETS: list[dict[str, Any]] = [
     },
 ]
 
-VERDICT_STYLES: dict[str, tuple[str, str]] = {
-    "ELIGIBLE": ("rgba(255,255,255,0.04)", "#10B981"),
-    "INELIGIBLE": ("rgba(255,255,255,0.04)", "#EF4444"),
-    "NOT_ELIGIBLE": ("rgba(255,255,255,0.04)", "#EF4444"),
-    "NEEDS_VERIFICATION": ("rgba(255,255,255,0.04)", "#F59E0B"),
-    "NOT_IN_DOCUMENT": ("rgba(255,255,255,0.04)", "#6B7280"),
+VERDICT_METADATA: dict[str, dict[str, str]] = {
+    "ELIGIBLE": {
+        "accent": "#15803D",
+        "text_color": "light-dark(#15803D, #4ADE80)",
+        "en": "Eligible",
+        "ta": "தகுதியுடையவர்",
+    },
+    "NEEDS_VERIFICATION": {
+        "accent": "#B45309",
+        "text_color": "light-dark(#B45309, #FBBF24)",
+        "en": "Needs Verification",
+        "ta": "சரிபார்ப்பு தேவை",
+    },
+    "INELIGIBLE": {
+        "accent": "#B91C1C",
+        "text_color": "light-dark(#B91C1C, #F87171)",
+        "en": "Not Eligible",
+        "ta": "தகுதியில்லை",
+    },
+    "NOT_ELIGIBLE": {
+        "accent": "#B91C1C",
+        "text_color": "light-dark(#B91C1C, #F87171)",
+        "en": "Not Eligible",
+        "ta": "தகுதியில்லை",
+    },
+    "NOT_IN_DOCUMENT": {
+        "accent": "#64748B",
+        "text_color": "light-dark(#475569, #94A3B8)",
+        "en": "Not Found in Indexed Schemes",
+        "ta": "பதிவான திட்டங்களில் இல்லை",
+    },
 }
+
+_RULE_STATUS_RE = re.compile(
+    r"\s*\[(PASS|FAIL|NEEDS_VERIFICATION|CHECK|VERIFY|INELIGIBLE|NOT_ELIGIBLE)\]\s*",
+    re.IGNORECASE,
+)
+
+
+def _inject_civic_styles() -> None:
+    """Apply Noto Sans Tamil fallback stack and theme-adaptive card CSS variables."""
+    st.html(
+        """
+        <style>
+            .stApp {
+                --secondary-background-color: light-dark(#F1F5F4, #182026);
+                --text-color: light-dark(#1A1D1F, #EDF2F7);
+                --civic-font-stack: 'Plus Jakarta Sans', 'Noto Sans Tamil', sans-serif;
+            }
+            html, body, .stApp,
+            .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5, .stApp h6,
+            .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp select,
+            .stApp button, .stApp [data-testid="stMarkdownContainer"],
+            .stApp [data-testid="stText"],
+            .civic-card {
+                font-family: 'Plus Jakarta Sans', 'Noto Sans Tamil', sans-serif;
+            }
+        </style>
+        """
+    )
+
+
+def _inject_tamil_font_link() -> None:
+    """Load Noto Sans Tamil weights 400-700 via Google Fonts link tag."""
+    st.markdown(
+        '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Tamil:wght@400;500;600;700&display=swap">',
+        unsafe_allow_html=True,
+    )
 
 
 def _init_session_state() -> None:
@@ -492,28 +558,11 @@ def _make_intake_hash(audio_bytes: bytes | None, text: str) -> str:
     return h.hexdigest()
 
 
-_VERDICT_SPOKEN: dict[str, dict[str, str]] = {
-    "en": {
-        "ELIGIBLE": "Eligible",
-        "INELIGIBLE": "Ineligible",
-        "NEEDS_VERIFICATION": "Needs verification",
-        "NOT_IN_DOCUMENT": "Not in document",
-    },
-    "ta": {
-        "ELIGIBLE": "தகுதியுடையவர்",
-        "INELIGIBLE": "தகுதியற்றவர்",
-        "NEEDS_VERIFICATION": "சரிபார்ப்பு தேவை",
-        "NOT_IN_DOCUMENT": "ஆவணத்தில் இல்லை",
-    },
-}
-
-
 def _build_verdict_speech_text(assessment: dict[str, Any], lang_code: str) -> str:
     """Compose spoken verdict + explanation text for the requested language."""
-    verdict = str(assessment.get("verdict") or "NOT_IN_DOCUMENT")
-    spoken_verdict = _VERDICT_SPOKEN.get(lang_code, _VERDICT_SPOKEN["en"]).get(
-        verdict, verdict.replace("_", " ")
-    )
+    verdict = str(assessment.get("verdict") or "NOT_IN_DOCUMENT").strip().upper()
+    meta = VERDICT_METADATA.get(verdict, VERDICT_METADATA["NOT_IN_DOCUMENT"])
+    spoken_verdict = meta["ta"] if lang_code == "ta" else meta["en"]
     if lang_code == "ta":
         explanation = (assessment.get("summary_ta") or "").strip()
         prefix = f"முடிவு: {spoken_verdict}."
@@ -556,43 +605,64 @@ def _generate_verdict_audio(text: str, lang_code: str) -> bytes | None:
 
 
 def _render_verdict_banner(verdict: str, matched_scheme: str, model_used: str) -> None:
-    bg, accent = VERDICT_STYLES.get(verdict, VERDICT_STYLES["NOT_IN_DOCUMENT"])
-    safe_verdict = html.escape(verdict)
+    norm_verdict = (verdict or "NOT_IN_DOCUMENT").strip().upper()
+    meta = VERDICT_METADATA.get(norm_verdict, VERDICT_METADATA["NOT_IN_DOCUMENT"])
+    accent = meta["accent"]
+    text_color = meta["text_color"]
+    lang = st.session_state.get("ui_lang", "en")
+    verdict_display = meta["ta"] if lang == "ta" else meta["en"]
+    safe_verdict = html.escape(verdict_display)
     safe_scheme = html.escape(matched_scheme)
     safe_model = html.escape(model_used or "unknown")
-    st.markdown(
+
+    banner_html = textwrap.dedent(
         f"""
-        <div style="
-            background: {bg};
-            border: 1px solid rgba(255,255,255,0.12);
-            border-left: 5px solid {accent};
-            border-radius: 10px;
+        <div class="civic-card" style="
+            background: var(--secondary-background-color, light-dark(#F1F5F4, #182026));
+            border: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+            border-left: 4px solid {accent};
+            border-radius: 0.625rem;
             padding: 14px 18px;
             margin-bottom: 12px;
+            color: var(--text-color, inherit);
         ">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                <span style="font-size:1.15rem; font-weight:700; color:{accent};">
-                    {_t("verdict_label")}: {safe_verdict}
-                </span>
+                <div style="display:flex; align-items:baseline; flex-wrap:wrap; gap:6px;">
+                    <span style="font-size:0.85rem; font-weight:600; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent);">
+                        {html.escape(_t("verdict_label"))}:
+                    </span>
+                    <span style="font-size:1.15rem; font-weight:700; color:{accent}; color:{text_color};">
+                        {safe_verdict}
+                    </span>
+                </div>
                 <span style="
-                    background: rgba(255,255,255,0.08);
-                    color: var(--text-color, #E5E7EB);
-                    border: 1px solid rgba(255,255,255,0.16);
+                    background: color-mix(in srgb, var(--text-color, currentColor) 7%, transparent);
+                    color: var(--text-color, inherit);
+                    border: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
                     border-radius: 999px;
                     padding: 2px 10px;
-                    font-size: 0.8rem;
+                    font-size: 0.78rem;
                     font-weight: 600;
                 ">
-                    {_t("model_label")}: {safe_model}
+                    {html.escape(_t("model_label"))}: {safe_model}
                 </span>
             </div>
-            <div style="margin-top:6px; font-size:0.95rem; color: var(--text-color, #E5E7EB);">
-                <strong>{_t("matched_scheme_label")}:</strong> {safe_scheme}
+            <div style="
+                margin-top: 8px;
+                padding-top: 8px;
+                border-top: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+                font-size: 0.92rem;
+                color: var(--text-color, inherit);
+            ">
+                <span style="font-weight:600; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent);">
+                    {html.escape(_t("matched_scheme_label"))}:
+                </span>
+                <span style="font-weight:600;">{safe_scheme}</span>
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+        """
+    ).strip()
+    st.markdown(banner_html, unsafe_allow_html=True)
 
 
 def _render_understood_strip(extracted: Any) -> None:
@@ -605,37 +675,85 @@ def _render_understood_strip(extracted: Any) -> None:
     occupation_val = extracted.occupation or unspecified
     income_val = f"₹{extracted.annual_income:,}" if extracted.annual_income is not None else unspecified
     transcript_val = (extracted.transcript or "").strip()
+    transcript_preview = (
+        f"{transcript_val[:200]}{'…' if len(transcript_val) > 200 else ''}"
+        if transcript_val
+        else unspecified
+    )
 
-    st.markdown(
+    fields = [
+        (_t("understood_name"), name_val),
+        (_t("understood_age"), age_val),
+        (_t("understood_district"), district_val),
+        (_t("understood_occupation"), occupation_val),
+        (_t("understood_income"), income_val),
+    ]
+    fields_html = "".join(
+        f'<div style="min-width:120px; flex:1 1 135px;">'
+        f'<div style="font-size:0.74rem; font-weight:600; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent); margin-bottom:2px;">'
+        f'{html.escape(label)}</div>'
+        f'<div style="font-size:0.86rem; font-weight:600; color:var(--text-color, inherit);">'
+        f'{html.escape(value)}</div></div>'
+        for label, value in fields
+    )
+
+    strip_html = textwrap.dedent(
         f"""
-        <div style="
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            border-left: 5px solid #3B82F6;
-            border-radius: 10px;
-            padding: 12px 16px;
+        <div class="civic-card" style="
+            background: var(--secondary-background-color, light-dark(#F1F5F4, #182026));
+            border: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+            border-left: 4px solid #0F766E;
+            border-radius: 0.625rem;
+            padding: 14px 18px;
             margin: 10px 0 14px 0;
+            color: var(--text-color, inherit);
         ">
-            <div style="font-weight:700; font-size:0.95rem; color:#60A5FA; margin-bottom:8px;">
-                {_t("understood_heading")}
+            <div style="font-weight:700; font-size:0.95rem; color:#0F766E; color:light-dark(#0F766E, #5EEAD4); margin-bottom:8px;">
+                {html.escape(_t("understood_heading"))}
             </div>
-            <div style="font-size:0.82rem; color: var(--text-color, #E5E7EB); line-height:1.6;">
-                <div style="margin-bottom:4px;">
-                    🗣️ <strong>{_t("understood_transcript")}:</strong>
-                    <em>{html.escape(transcript_val[:200])}{'…' if len(transcript_val) > 200 else ''}</em>
-                </div>
-                <div style="display:flex; flex-wrap:wrap; gap:6px 20px; margin-top:6px;">
-                    <span>👤 <strong>{_t("understood_name")}:</strong> {html.escape(name_val)}</span>
-                    <span>🎂 <strong>{_t("understood_age")}:</strong> {html.escape(age_val)}</span>
-                    <span>📍 <strong>{_t("understood_district")}:</strong> {html.escape(district_val)}</span>
-                    <span>🔧 <strong>{_t("understood_occupation")}:</strong> {html.escape(occupation_val)}</span>
-                    <span>💰 <strong>{_t("understood_income")}:</strong> {html.escape(income_val)}</span>
-                </div>
+            <div style="font-size:0.84rem; line-height:1.5; margin-bottom:10px;">
+                <span style="font-weight:600; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent);">
+                    {html.escape(_t("understood_transcript"))}:
+                </span>
+                <span style="color:var(--text-color, inherit); font-style:italic;">
+                    {html.escape(transcript_preview)}
+                </span>
+            </div>
+            <div style="
+                display: flex;
+                flex-wrap: wrap;
+                gap: 10px 18px;
+                padding-top: 8px;
+                border-top: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+            ">
+                {fields_html}
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+        """
+    ).strip()
+    st.markdown(strip_html, unsafe_allow_html=True)
+
+
+def _render_rule_checks(rule_checks: list[str]) -> None:
+    """Render rule-by-rule verification items with subtle inline status badges."""
+    lines: list[str] = []
+    for rc in rule_checks:
+        match = _RULE_STATUS_RE.search(rc)
+        tag = match.group(1).upper() if match else "CHECK"
+        clean_text = _RULE_STATUS_RE.sub(" ", rc).strip()
+        safe_text = clean_text.replace("[", "\\[").replace("]", "\\]")
+
+        if tag == "PASS":
+            badge = ":green-badge[Pass]"
+        elif tag in ("FAIL", "INELIGIBLE", "NOT_ELIGIBLE"):
+            badge = ":red-badge[Fail]"
+        else:
+            badge = ":orange-badge[Check]"
+
+        lines.append(f"- {badge} {safe_text}")
+
+    if lines:
+        st.markdown("\n".join(lines))
 
 
 def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool) -> None:
@@ -672,7 +790,7 @@ def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool)
                 cache[cache_key] = result
 
                 status.update(
-                    label=f"✓ {_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
+                    label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
                     state="complete",
                     expanded=False,
                 )
@@ -704,35 +822,46 @@ def _resolve_district() -> str:
 
 def _render_sidebar() -> None:
     with st.sidebar:
-        st.header(_t("sidebar_kb_heading"))
+        st.header(_t("sidebar_kb_heading"), icon=":material/library_books:")
 
         config = load_existing_config() or {}
         store_name = config.get("file_search_store_name", "")
         uploaded_files: list[str] = config.get("uploaded_files", [])
 
-        st.caption(_t("sidebar_store_id"))
-        st.code(store_name or _t("sidebar_store_missing"), language=None)
-
-        st.caption(_t("sidebar_fallback_chain"))
-        st.info(" -> ".join(FALLBACK_MODELS))
-
-        st.subheader(f"{_t('sidebar_indexed_pdfs')} ({len(uploaded_files)})")
+        st.subheader(
+            f"{_t('sidebar_indexed_pdfs')} ({len(uploaded_files)})",
+            icon=":material/description:",
+        )
         if uploaded_files:
             for fname in uploaded_files:
                 st.markdown(f"- `{fname}`")
         else:
-            st.warning(_t("sidebar_no_pdfs"))
+            st.warning(_t("sidebar_no_pdfs"), icon=":material/warning:")
 
-        st.divider()
-        st.subheader(_t("sidebar_upload_heading"))
+        st.subheader(_t("sidebar_presets_heading"), icon=":material/play_circle:")
+        for idx, preset in enumerate(DEMO_PRESETS):
+            st.button(
+                preset["label"],
+                key=f"preset_btn_{idx}",
+                width="stretch",
+                on_click=_apply_preset,
+                args=(preset,),
+            )
+
+        st.subheader(_t("sidebar_upload_heading"), icon=":material/upload_file:")
         uploaded_pdf = st.file_uploader(
             _t("sidebar_upload_label"),
             type=["pdf"],
             key="sidebar_pdf_uploader",
         )
-        if st.button(_t("sidebar_index_btn"), width="stretch", disabled=uploaded_pdf is None):
+        if st.button(
+            _t("sidebar_index_btn"),
+            icon=":material/upload:",
+            width="stretch",
+            disabled=uploaded_pdf is None,
+        ):
             if not store_name:
-                st.error(_t("sidebar_index_missing"))
+                st.error(_t("sidebar_index_missing"), icon=":material/error:")
             elif uploaded_pdf is not None:
                 filename = Path(uploaded_pdf.name).name
                 PDF_DIR.mkdir(parents=True, exist_ok=True)
@@ -752,21 +881,23 @@ def _render_sidebar() -> None:
                         if filename not in updated_files:
                             updated_files.append(filename)
                         save_config(store_name, updated_files)
-                        st.success(_t("sidebar_indexed_ok").format(filename=filename))
+                        st.success(
+                            _t("sidebar_indexed_ok").format(filename=filename),
+                            icon=":material/check_circle:",
+                        )
                         st.rerun()
                     except Exception as exc:
-                        st.error(_t("sidebar_index_fail").format(filename=filename, error=exc))
+                        st.error(
+                            _t("sidebar_index_fail").format(filename=filename, error=exc),
+                            icon=":material/error:",
+                        )
 
-        st.divider()
-        st.subheader(_t("sidebar_presets_heading"))
-        for idx, preset in enumerate(DEMO_PRESETS):
-            st.button(
-                preset["label"],
-                key=f"preset_btn_{idx}",
-                width="stretch",
-                on_click=_apply_preset,
-                args=(preset,),
-            )
+        with st.expander(_t("system_info_expander"), expanded=False, icon=":material/settings:"):
+            st.caption(_t("sidebar_store_id"))
+            st.code(store_name or _t("sidebar_store_missing"), language=None)
+
+            st.caption(_t("sidebar_fallback_chain"))
+            st.info(" -> ".join(FALLBACK_MODELS))
 
 
 # ── Language Switcher ────────────────────────────────────────────────────────
@@ -783,7 +914,7 @@ def _render_lang_switcher() -> None:
         current_display = reverse_map.get(current_code, "English")
 
         selected = st.segmented_control(
-            "🌐",
+            "Language",
             options=lang_options,
             default=current_display,
             selection_mode="single",
@@ -803,10 +934,10 @@ def _render_lang_switcher() -> None:
 
 
 def _render_header_with_lang() -> None:
-    """Render title and English|தமிழ் switcher side-by-side at the page top (Fix 4)."""
+    """Render title and English|தமிழ் switcher side-by-side at the page top."""
     title_col, lang_col = st.columns([4.2, 1], vertical_alignment="center")
     with title_col:
-        st.title(_t("page_title"))
+        st.title(_t("page_title"), icon=":material/account_balance:")
         st.caption(_t("page_subtitle"))
     with lang_col:
         lang_options = ["English", "தமிழ்"]
@@ -817,7 +948,7 @@ def _render_header_with_lang() -> None:
         current_display = reverse_map.get(current_code, "English")
 
         selected = st.segmented_control(
-            "🌐",
+            "Language",
             options=lang_options,
             default=current_display,
             selection_mode="single",
@@ -840,26 +971,27 @@ def _render_header_with_lang() -> None:
 
 def _render_voice_card(force_fresh: bool) -> None:
     """Render the primary 'Speak or Ask First' card and handle its CTA button."""
-    st.markdown(
+    card_html = textwrap.dedent(
         f"""
-        <div style="
-            background: rgba(255, 255, 255, 0.04);
-            border: 1.5px solid rgba(255, 255, 255, 0.12);
-            border-left: 5px solid #3B82F6;
-            border-radius: 12px;
-            padding: 16px 18px 10px 18px;
-            margin-bottom: 16px;
+        <div class="civic-card" style="
+            background: var(--secondary-background-color, light-dark(#F1F5F4, #182026));
+            border: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+            border-left: 4px solid #0F766E;
+            border-radius: 0.625rem;
+            padding: 14px 18px;
+            margin-bottom: 14px;
+            color: var(--text-color, inherit);
         ">
-            <div style="font-size:1.1rem; font-weight:700; color:#60A5FA; margin-bottom:4px;">
-                🎙️ {html.escape(_t("voice_card_heading"))}
+            <div style="font-size:1.05rem; font-weight:700; color:#0F766E; color:light-dark(#0F766E, #5EEAD4); margin-bottom:4px;">
+                {html.escape(_t("voice_card_heading"))}
             </div>
-            <div style="font-size:0.83rem; color: var(--text-color, #CBD5E1); margin-bottom:12px;">
+            <div style="font-size:0.86rem; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent); line-height:1.45;">
                 {html.escape(_t("voice_card_subheading"))}
             </div>
         </div>
-        """,
-        unsafe_allow_html=True,
-    )
+        """
+    ).strip()
+    st.markdown(card_html, unsafe_allow_html=True)
 
     # Voice recorder — on_change="ignore" so finishing a recording does NOT
     # trigger a rerun before the citizen clicks the CTA button.
@@ -879,11 +1011,12 @@ def _render_voice_card(force_fresh: bool) -> None:
     )
 
     # Primary CTA + Clear button side-by-side
-    cta_col, clear_col = st.columns([3, 1])
+    cta_col, clear_col = st.columns([3.2, 1])
     with cta_col:
         check_clicked = st.button(
             _t("btn_check_eligibility"),
             type="primary",
+            icon=":material/fact_check:",
             width="stretch",
             key="btn_check_eligibility",
         )
@@ -891,6 +1024,7 @@ def _render_voice_card(force_fresh: bool) -> None:
         if st.button(
             _t("btn_clear"),
             type="secondary",
+            icon=":material/refresh:",
             width="stretch",
             key="btn_clear_citizen",
         ):
@@ -909,7 +1043,7 @@ def _render_voice_card(force_fresh: bool) -> None:
         raw_text: str = st.session_state.get("quick_ask_text", "").strip()
 
         if not audio_bytes and not raw_text:
-            st.warning(_t("warn_no_input"))
+            st.warning(_t("warn_no_input"), icon=":material/warning:")
             return
 
         # Hash-gate extraction so language switches / download clicks never re-trigger it
@@ -943,7 +1077,7 @@ def _render_voice_card(force_fresh: bool) -> None:
                     if audio_bytes:
                         size_kb = len(audio_bytes) / 1024
                         size_info = f" (WAV: {size_kb:.0f} KB)"
-                    pipeline_status.write(f"✓ Profile extracted in {stage1_elapsed:.1f}s{size_info}")
+                    pipeline_status.write(f":material/check: Profile extracted in {stage1_elapsed:.1f}s{size_info}")
 
                 except Exception as exc:
                     st.session_state["rag_error"] = str(exc)
@@ -1014,7 +1148,7 @@ def _render_voice_card(force_fresh: bool) -> None:
                 st.session_state["eval_counter"] += 1
                 st.session_state["_cache_hit"] = True
                 stage2_elapsed = time.perf_counter() - stage2_start
-                pipeline_status.write(f"✓ Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)")
+                pipeline_status.write(f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)")
             else:
                 try:
                     def _eval_cb(msg: str) -> None:
@@ -1026,7 +1160,7 @@ def _render_voice_card(force_fresh: bool) -> None:
                         status_callback=_eval_cb,
                     )
                     stage2_elapsed = time.perf_counter() - stage2_start
-                    pipeline_status.write(f"✓ Scheme rules & letters verified in {stage2_elapsed:.1f}s")
+                    pipeline_status.write(f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s")
 
                     st.session_state["rag_result"] = result
                     st.session_state["rag_profile"] = profile
@@ -1047,7 +1181,7 @@ def _render_voice_card(force_fresh: bool) -> None:
 
             total_elapsed = time.perf_counter() - pipeline_start
             pipeline_status.update(
-                label=f"✓ {_t('status_complete')} ({total_elapsed:.1f}s total)",
+                label=f"{_t('status_complete')} ({total_elapsed:.1f}s total)",
                 state="complete",
                 expanded=False,
             )
@@ -1062,7 +1196,7 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
     """Render the collapsible 'Review / Edit Citizen Details' drawer."""
     expanded = st.session_state.get("expand_details", False)
 
-    with st.expander(_t("details_expander"), expanded=expanded):
+    with st.expander(_t("details_expander"), expanded=expanded, icon=":material/edit:"):
         st.caption(_t("form_heading"))
 
         # Full Name
@@ -1073,6 +1207,8 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
         age_val = int(raw_age) if raw_age else 0
         # Clamp to valid range for the widget; 0 means unspecified
         age_display = max(0, min(120, age_val))
+        if raw_age != age_display:
+            st.session_state["citizen_age"] = age_display
         st.number_input(
             _t("label_age"),
             min_value=0,
@@ -1102,13 +1238,12 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
         st.text_input(_t("label_occupation"), key="citizen_occupation")
 
         # Monthly / Yearly income toggle
-        lang = st.session_state.get("ui_lang", "en")
         income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
         current_mode = st.session_state.get("income_mode", "yearly")
         default_toggle = income_opts[0] if current_mode == "monthly" else income_opts[1]
 
         selected_mode = st.segmented_control(
-            "",
+            _t("label_income"),
             options=income_opts,
             default=default_toggle,
             selection_mode="single",
@@ -1120,7 +1255,6 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
         st.session_state["income_mode"] = "monthly" if selected_mode == income_opts[0] else "yearly"
 
         if st.session_state["income_mode"] == "monthly":
-            monthly_val = st.session_state.get("citizen_income_monthly", 0)
             st.number_input(
                 _t("income_toggle_monthly"),
                 min_value=0,
@@ -1155,13 +1289,14 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
         if st.button(
             _t("btn_analyze"),
             type="secondary",
+            icon=":material/refresh:",
             width="stretch",
             key="btn_recheck",
         ):
             _clear_previous_result()
             query_text = st.session_state.get("citizen_query", "").strip()
             if not query_text:
-                st.warning(_t("warn_empty_query"))
+                st.warning(_t("warn_empty_query"), icon=":material/warning:")
             else:
                 annual_income = _resolve_annual_income()
                 district = _resolve_district()
@@ -1177,6 +1312,7 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
 
 def main() -> None:
     _init_session_state()
+    _inject_civic_styles()
 
     _render_header_with_lang()
 
@@ -1195,37 +1331,28 @@ def main() -> None:
         # 2. Collapsible "Review / Edit Citizen Details" drawer
         _render_details_drawer(force_fresh_ref)
 
+        # Inject Google Fonts Noto Sans Tamil link without adding top layout spacing
+        _inject_tamil_font_link()
+
     # ── Right Column: Grounded Decision & Automated Workflow ──────────────────
     with col_right:
-        st.subheader(_t("right_heading"))
+        st.subheader(_t("right_heading"), icon=":material/verified_user:")
 
         stored_error = st.session_state.get("rag_error")
         if stored_error:
-            st.error(_t("eval_fail").format(error=stored_error))
+            st.error(_t("eval_fail").format(error=stored_error), icon=":material/error:")
             return
 
         result = st.session_state.get("rag_result")
         saved_profile = st.session_state.get("rag_profile") or {}
 
         if not result:
-            st.info(_t("idle_banner"))
+            st.info(_t("idle_banner"), icon=":material/info:")
             return
 
         # Cache-hit badge
         if st.session_state.get("_cache_hit"):
-            st.markdown(
-                '<span style="'
-                "background-color:#E0E7FF;"
-                "color:#3730A3;"
-                "border-radius:999px;"
-                "padding:3px 12px;"
-                "font-size:0.78rem;"
-                "font-weight:600;"
-                '">'
-                + _t("cache_badge")
-                + "</span>",
-                unsafe_allow_html=True,
-            )
+            st.badge(_t("cache_badge"), icon=":material/bolt:", color="primary")
 
         assessment = result["assessment"]
         citations = result.get("citations") or []
@@ -1240,34 +1367,33 @@ def main() -> None:
 
         abstention_note = (assessment.get("abstention_note") or "").strip()
         if abstention_note:
-            st.warning(abstention_note)
+            st.warning(abstention_note, icon=":material/warning:")
 
         # Bilingual Explanations — Tamil-first when ui_lang == "ta"
         lang = st.session_state.get("ui_lang", "en")
         if lang == "ta":
-            tab_first, tab_second = st.tabs(
-                [_t("tab_ta_explanation"), _t("tab_en_explanation")]
-            )
-            with tab_first:
-                st.write(assessment.get("summary_ta", ""))
-            with tab_second:
-                st.write(assessment.get("summary_en", ""))
+            exp_tabs = [
+                (_t("tab_ta_explanation"), assessment.get("summary_ta", "")),
+                (_t("tab_en_explanation"), assessment.get("summary_en", "")),
+            ]
         else:
-            tab_first, tab_second = st.tabs(
-                [_t("tab_en_explanation"), _t("tab_ta_explanation")]
-            )
-            with tab_first:
-                st.write(assessment.get("summary_en", ""))
-            with tab_second:
-                st.write(assessment.get("summary_ta", ""))
+            exp_tabs = [
+                (_t("tab_en_explanation"), assessment.get("summary_en", "")),
+                (_t("tab_ta_explanation"), assessment.get("summary_ta", "")),
+            ]
+        tab_first, tab_second = st.tabs([exp_tabs[0][0], exp_tabs[1][0]])
+        with tab_first:
+            st.write(exp_tabs[0][1])
+        with tab_second:
+            st.write(exp_tabs[1][1])
 
-        # On-Demand Voice-Out ("Listen / தமிழில் கேளுங்கள்")
+        # On-Demand Voice-Out ("Listen in English / தமிழில் கேளுங்கள்")
         tts_just_clicked = False
         with st.container(horizontal=True):
-            if st.button(_t("btn_listen_ta"), key="btn_listen_ta"):
+            if st.button(_t("btn_listen_ta"), icon=":material/volume_up:", key="btn_listen_ta"):
                 st.session_state["_tts_active_lang"] = "ta"
                 tts_just_clicked = True
-            if st.button(_t("btn_listen_en"), key="btn_listen_en"):
+            if st.button(_t("btn_listen_en"), icon=":material/volume_up:", key="btn_listen_en"):
                 st.session_state["_tts_active_lang"] = "en"
                 tts_just_clicked = True
 
@@ -1285,30 +1411,28 @@ def main() -> None:
                 )
             else:
                 st.session_state["_tts_active_lang"] = None
-                st.warning(_t("tts_warning"))
+                st.warning(_t("tts_warning"), icon=":material/warning:")
 
         # Rule-by-Rule Verification
         rule_checks = assessment.get("rule_checks") or []
         if rule_checks:
-            st.markdown(f"#### {_t('rule_check_heading')}")
-            for rc in rule_checks:
-                if "[PASS]" in rc:
-                    st.markdown(f"- :green[**[PASS]**] {rc.replace('[PASS]', '').strip()}")
-                elif "[FAIL]" in rc:
-                    st.markdown(f"- :red[**[FAIL]**] {rc.replace('[FAIL]', '').strip()}")
-                else:
-                    st.markdown(f"- :orange[**[CHECK]**] {rc}")
+            st.markdown(f"#### :material/rule: {_t('rule_check_heading')}")
+            _render_rule_checks(rule_checks)
 
         # Interactive Required Documents Checklist
         req_docs = assessment.get("required_documents") or []
         if req_docs:
-            st.markdown(f"#### {_t('req_docs_heading')}")
+            st.markdown(f"#### :material/checklist: {_t('req_docs_heading')}")
             eval_id = st.session_state.get("eval_counter", 0)
             for idx, doc_name in enumerate(req_docs):
                 st.checkbox(doc_name, key=f"doc_check_{eval_id}_{idx}")
 
         # Verified Policy Citations
-        with st.expander(f"{_t('citations_heading')} ({len(citations)})", expanded=bool(citations)):
+        with st.expander(
+            f"{_t('citations_heading')} ({len(citations)})",
+            expanded=bool(citations),
+            icon=":material/menu_book:",
+        ):
             if citations:
                 for idx, c in enumerate(citations, start=1):
                     fname = c.get("file_name") or "Unknown PDF"
@@ -1326,33 +1450,28 @@ def main() -> None:
         letter_ta = (assessment.get("letter_body_ta") or "").strip()
 
         if verdict != "NOT_IN_DOCUMENT" and (letter_en or letter_ta):
-            st.markdown(f"#### {_t('letters_heading')}")
+            st.markdown(f"#### :material/description: {_t('letters_heading')}")
 
             # Tamil-first tab ordering when ui_lang == "ta"
             if lang == "ta":
-                prev_first, prev_second = st.tabs(
-                    [_t("tab_ta_letter"), _t("tab_en_letter")]
-                )
-                with prev_first:
-                    if assessment.get("letter_subject_ta"):
-                        st.markdown(f"**{_t('subject_label_ta')}:** {assessment['letter_subject_ta']}")
-                    st.text(letter_ta)
-                with prev_second:
-                    if assessment.get("letter_subject_en"):
-                        st.markdown(f"**{_t('subject_label')}:** {assessment['letter_subject_en']}")
-                    st.text(letter_en)
+                letter_tabs = [
+                    (_t("tab_ta_letter"), _t("subject_label_ta"), assessment.get("letter_subject_ta"), letter_ta),
+                    (_t("tab_en_letter"), _t("subject_label"), assessment.get("letter_subject_en"), letter_en),
+                ]
             else:
-                prev_first, prev_second = st.tabs(
-                    [_t("tab_en_letter"), _t("tab_ta_letter")]
-                )
-                with prev_first:
-                    if assessment.get("letter_subject_en"):
-                        st.markdown(f"**{_t('subject_label')}:** {assessment['letter_subject_en']}")
-                    st.text(letter_en)
-                with prev_second:
-                    if assessment.get("letter_subject_ta"):
-                        st.markdown(f"**{_t('subject_label_ta')}:** {assessment['letter_subject_ta']}")
-                    st.text(letter_ta)
+                letter_tabs = [
+                    (_t("tab_en_letter"), _t("subject_label"), assessment.get("letter_subject_en"), letter_en),
+                    (_t("tab_ta_letter"), _t("subject_label_ta"), assessment.get("letter_subject_ta"), letter_ta),
+                ]
+            prev_first, prev_second = st.tabs([letter_tabs[0][0], letter_tabs[1][0]])
+            with prev_first:
+                if letter_tabs[0][2]:
+                    st.markdown(f"**{letter_tabs[0][1]}:** {letter_tabs[0][2]}")
+                st.text(letter_tabs[0][3])
+            with prev_second:
+                if letter_tabs[1][2]:
+                    st.markdown(f"**{letter_tabs[1][1]}:** {letter_tabs[1][2]}")
+                st.text(letter_tabs[1][3])
 
             docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             en_bytes = build_letter_docx(saved_profile, assessment, citations, "en")
@@ -1366,6 +1485,8 @@ def main() -> None:
                     data=en_bytes,
                     file_name="civic_submission_en.docx",
                     mime=docx_mime,
+                    type="secondary",
+                    icon=":material/download:",
                     on_click="ignore",
                     width="stretch",
                 )
@@ -1375,6 +1496,8 @@ def main() -> None:
                     data=ta_bytes,
                     file_name="civic_submission_ta.docx",
                     mime=docx_mime,
+                    type="secondary",
+                    icon=":material/download:",
                     on_click="ignore",
                     width="stretch",
                 )
@@ -1384,6 +1507,8 @@ def main() -> None:
                     data=bi_bytes,
                     file_name="civic_submission_bilingual.docx",
                     mime=docx_mime,
+                    type="primary",
+                    icon=":material/download:",
                     on_click="ignore",
                     width="stretch",
                 )
