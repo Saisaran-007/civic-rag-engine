@@ -1,0 +1,11 @@
+{
+  "file_search_store_name": "fileSearchStores/civicschemesstore-l3sd3ny5zrcy",
+  "display_name": "civic-schemes-store",
+  "embedding_model": "models/gemini-embedding-2",
+  "uploaded_files": [
+    "PM Surya Ghar Muft Bijli Yojana Scheme Guideline.pdf",
+    "PM Vishwakarma Yojana Scheme Guidelines.pdf",
+    "TN_Minorities_Welfare_Policy_Note_2026_27.pdf",
+    "TN_UYEGP_GO_Ms_No_80_2010.pdf"
+  ]
+}
