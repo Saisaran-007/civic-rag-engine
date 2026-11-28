@@ -144,6 +144,35 @@ class EligibilityAssessment(BaseModel):
     )
 
 
+class ExtractedCitizenProfile(BaseModel):
+    transcript: str = Field(
+        description="Verbatim transcript of the audio in the spoken language, or cleaned input text if text-only."
+    )
+    full_name: str = Field(
+        default="",
+        description='Citizen full name if mentioned, otherwise empty string "".',
+    )
+    age: int | None = Field(
+        default=None,
+        description="Citizen age in years as an integer if mentioned, otherwise null.",
+    )
+    district: str = Field(
+        default="",
+        description='Standardized as "<District>, Tamil Nadu" if a TN city/district is mentioned (e.g., "Coimbatore, Tamil Nadu", "Erode, Tamil Nadu"), otherwise "".',
+    )
+    occupation: str = Field(
+        default="",
+        description='Short English or bilingual trade/occupation (e.g., "Carpenter (தச்சர்)", "Student", "Homemaker"), otherwise "".',
+    )
+    annual_income: int | None = Field(
+        default=None,
+        description="Exact annual income in integer rupees (INR). Convert monthly amounts (x12) and lakhs/thousands into exact integers; null if not mentioned.",
+    )
+    citizen_query: str = Field(
+        description="Clean, self-contained question in the user's original language (Tamil or English), preserving all mentioned eligibility details."
+    )
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -537,5 +566,126 @@ def evaluate_citizen(
     return {
         "assessment": parsed_model.model_dump(),
         "citations": citations,
+        "model_used": model_used,
+    }
+
+
+# ── Multimodal Citizen Intake ────────────────────────────────────────────────
+
+_INTAKE_EXTRACTION_PROMPT = """Extract a structured citizen intake profile from the provided audio and/or text.
+
+RULES:
+1. `transcript`: Verbatim transcript of the spoken audio in the original spoken language (Tamil, English, or mixed), or the cleaned input text if text-only. Use pure Tamil script (தமிழ்) for Tamil words—never output Devanagari or Bengali characters.
+2. `full_name`: Extract the citizen's full name if stated, else "".
+3. `age`: Integer age if stated, else null.
+4. `district`: Standardize any mentioned Tamil Nadu city, town, or district to "<District>, Tamil Nadu" (e.g., "Kovai" or "கோவை" -> "Coimbatore, Tamil Nadu", "ஈரோடு" -> "Erode, Tamil Nadu", "Trichy"/"திருச்சி" -> "Tiruchirappalli, Tamil Nadu"). If no district/city is mentioned, return "".
+5. `occupation`: Short English or bilingual trade/occupation (e.g., "Carpenter (தச்சர்)", "Student", "Homemaker"), else "".
+6. `annual_income`: Exact integer annual income in INR. Convert monthly income to annual automatically by multiplying by 12, and convert lakhs/thousands (e.g., "1.2 lakh" -> 120000, "ரூ. 10,000 மாதம்" -> 120000) into exact integer rupees. Return null if not mentioned.
+7. `citizen_query`: Write a clean, self-contained eligibility question in the user's original language (Tamil or English), preserving ALL eligibility details mentioned (e.g., loan amount, family member already taking a loan, imported solar panels, government-employed spouse, trade details, etc.)."""
+
+
+def extract_citizen_profile(
+    audio_bytes: bytes | None = None,
+    audio_mime: str = "audio/wav",
+    raw_text: str | None = None,
+    status_callback: Callable[[str], None] | None = None,
+) -> dict:
+    """Extract a structured ExtractedCitizenProfile from citizen audio and/or raw text.
+
+    Args:
+        audio_bytes: Raw audio bytes (e.g., WAV/MP3/OGG) from citizen voice input.
+        audio_mime: MIME type for ``audio_bytes`` (defaults to ``"audio/wav"``).
+        raw_text: Optional raw text input in Tamil or English.
+        status_callback: Optional callable invoked with progress status strings.
+
+    Returns:
+        {
+            "profile": <ExtractedCitizenProfile instance>,
+            "model_used": <model name string>,
+        }
+    """
+    has_audio = bool(audio_bytes)
+    cleaned_text = raw_text.strip() if raw_text else ""
+    if not has_audio and not cleaned_text:
+        raise ValueError("Either audio_bytes or raw_text must be provided.")
+
+    if has_audio:
+        contents: Any = [
+            _INTAKE_EXTRACTION_PROMPT,
+            types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime),
+        ]
+        if cleaned_text:
+            contents.append(f"Additional Citizen Text:\n{cleaned_text}")
+    else:
+        contents = f"{_INTAKE_EXTRACTION_PROMPT}\n\nCitizen Input Text:\n{cleaned_text}"
+
+    client = get_client()
+    parsed_model: ExtractedCitizenProfile | None = None
+    model_used = ""
+    last_failover_exc: Exception | None = None
+
+    for model_name in FALLBACK_MODELS:
+        try:
+            _notify(
+                status_callback,
+                f"Extracting citizen profile ({model_name})...",
+            )
+            intake_config = types.GenerateContentConfig(
+                max_output_tokens=600,
+                temperature=0.0,
+                thinking_config=_get_thinking_config(model_name),
+                response_mime_type="application/json",
+                response_schema=ExtractedCitizenProfile,
+            )
+            resp = _call_with_network_retry(
+                client.models.generate_content,
+                model=model_name,
+                contents=contents,
+                config=intake_config,
+                status_callback=status_callback,
+            )
+            raw_json = getattr(resp, "text", None) or ""
+            if raw_json.strip():
+                parsed_model = ExtractedCitizenProfile.model_validate_json(raw_json)
+            else:
+                parsed_attr = getattr(resp, "parsed", None)
+                if isinstance(parsed_attr, ExtractedCitizenProfile):
+                    parsed_model = parsed_attr
+                elif isinstance(parsed_attr, dict):
+                    parsed_model = ExtractedCitizenProfile.model_validate(parsed_attr)
+                else:
+                    raise RuntimeError(
+                        f"Citizen profile extraction returned empty response on {model_name}."
+                    )
+
+            model_used = model_name
+            break
+        except Exception as exc:
+            if _is_failover_error(exc):
+                last_failover_exc = exc
+                _notify(
+                    status_callback,
+                    f"Model {model_name} rate-limited/unavailable; failing over to next model...",
+                )
+                print(
+                    f"[rag_engine] Rate/availability error on '{model_name}', failing over to next model...",
+                    flush=True,
+                )
+                continue
+            raise
+    else:
+        raise RuntimeError(
+            f"All fallback models failed due to 429/503: {FALLBACK_MODELS}"
+        ) from last_failover_exc
+
+    parsed_model = parsed_model.model_copy(
+        update={
+            "transcript": _sanitize_tamil_text(parsed_model.transcript),
+            "citizen_query": _sanitize_tamil_text(parsed_model.citizen_query),
+        }
+    )
+
+    return {
+        "profile": parsed_model,
         "model_used": model_used,
     }
