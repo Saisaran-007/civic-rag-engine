@@ -4,7 +4,11 @@ app.py – CivicRAG Bilingual Scheme & Document Engine (Streamlit 1.67 UI).
 Single-screen civic workflow:
   - Sidebar: Indexed PDFs from store_config.json, File Search Store ID,
     model fallback chain badge, live PDF upload & indexing, and 4 demo presets.
-  - Main Left: Citizen Intake Form.
+  - Main Left Top: "Speak or Ask First" card — voice recorder + single-line
+    quick-ask box — with one-click eligibility check & AI profile extraction.
+  - Main Left Mid: Collapsible "Review / Edit Citizen Details" drawer with
+    38-district dropdown, monthly/yearly income helper, force-fresh checkbox,
+    and secondary Re-check button.
   - Main Right: Grounded Decision, bilingual explanations, rule-by-rule checks,
     interactive document checklist, verified citations, letter previews, and
     in-memory .docx downloads (English, Tamil, Bilingual).
@@ -12,6 +16,7 @@ Single-screen civic workflow:
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -21,7 +26,7 @@ import streamlit as st
 
 from doc_generator import build_letter_docx
 from ingest import PDF_DIR, load_existing_config, poll_until_done, save_config
-from rag_engine import FALLBACK_MODELS, evaluate_citizen, get_client
+from rag_engine import FALLBACK_MODELS, evaluate_citizen, extract_citizen_profile, get_client
 
 st.set_page_config(
     page_title="CivicRAG — Bilingual Scheme & Document Engine",
@@ -53,23 +58,51 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_indexed_ok": "Indexed '{filename}' successfully.",
         "sidebar_index_fail": "Failed to index '{filename}': {error}",
         "sidebar_presets_heading": "One-Click Demo Presets",
-        # Citizen Intake Form
+        # Speak or Ask First card
+        "voice_card_heading": "Speak or Ask First",
+        "voice_card_subheading": "Record your question or type it — get your eligibility answer in one click.",
+        "voice_label": "🎙️ Record your question (Tamil, Tanglish, or English)",
+        "quick_ask_label": "Or type your question here",
+        "quick_ask_placeholder": (
+            "e.g. I am Arun from Erode, age 26, carpenter, monthly income ₹10,000. "
+            "Can I get a Vishwakarma loan?"
+        ),
+        "btn_check_eligibility": "Check Eligibility from Voice / Message",
+        "warn_no_input": "Please record your voice or type a question first.",
+        # Understood Details strip
+        "understood_heading": "✅ Understood Details",
+        "understood_transcript": "Heard",
+        "understood_name": "Name",
+        "understood_age": "Age",
+        "understood_district": "District",
+        "understood_occupation": "Occupation",
+        "understood_income": "Annual Income",
+        "understood_unspecified": "Not mentioned",
+        # Collapsible details drawer
+        "details_expander": "✏️ Review / Edit Citizen Details",
+        # Citizen Intake Form (inside drawer)
         "form_heading": "Citizen Intake Form",
         "label_name": "Full Name",
         "label_age": "Age",
         "label_district": "District",
+        "label_district_other": "Specify District / State",
         "label_occupation": "Occupation / Trade",
         "label_income": "Annual Family Income (₹)",
         "label_query": "Citizen Query (English or தமிழ்)",
         "placeholder_query": "Describe the scheme, loan, or subsidy question in English or Tamil...",
-        "btn_analyze": "Analyze Eligibility & Draft Documents",
+        "btn_analyze": "Re-check with Edited Details",
+        "btn_analyze_primary": "Analyze Eligibility & Draft Documents",
         "chk_force_fresh": "Force Fresh API Call",
         "warn_empty_query": "Please enter a citizen query (or select a Demo Preset in the sidebar).",
+        # Income toggle
+        "income_toggle_monthly": "Monthly (₹/mo)",
+        "income_toggle_yearly": "Yearly (₹/yr)",
+        "income_annual_display": "= ₹{amount:,} / year",
         # Right panel
         "right_heading": "Grounded Decision & Automated Workflow",
         "idle_banner": (
-            "Fill out the Citizen Intake Form (or click a Demo Preset in the sidebar) "
-            "and press **Analyze Eligibility & Draft Documents**."
+            "Record your voice or type your question above and press **Check Eligibility** — "
+            "or click a Demo Preset in the sidebar."
         ),
         "eval_fail": "⚠️ Evaluation failed: {error}",
         "cache_badge": "✓ Cached run — 0 API calls",
@@ -93,6 +126,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "dl_bi": "Bilingual (.docx)",
         # Status tracker
         "status_running": "Running CivicRAG 2-Stage Pipeline...",
+        "status_extracting": "Extracting citizen profile from your input...",
         "status_complete": "Analysis complete",
         "status_failed": "Analysis failed",
     },
@@ -118,23 +152,52 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_indexed_ok": "'{filename}' வெற்றிகரமாக பதிவு செய்யப்பட்டது.",
         "sidebar_index_fail": "'{filename}' பதிவு தோல்வி: {error}",
         "sidebar_presets_heading": "ஒரே கிளிக் டெமோ மாதிரிகள்",
-        # Citizen Intake Form
+        # Speak or Ask First card
+        "voice_card_heading": "முதலில் பேசுங்கள் அல்லது கேளுங்கள்",
+        "voice_card_subheading": "உங்கள் கேள்வியை பதிவு செய்யுங்கள் அல்லது தட்டச்சு செய்யுங்கள் — ஒரே கிளிக்கில் தகுதி பதில் பெறுங்கள்.",
+        "voice_label": "🎙️ உங்கள் கேள்வியை பதிவு செய்யுங்கள் (தமிழ், Tanglish, அல்லது English)",
+        "quick_ask_label": "அல்லது உங்கள் கேள்வியை இங்கே தட்டச்சு செய்யுங்கள்",
+        "quick_ask_placeholder": (
+            "எ.கா. நான் ஈரோடு அருண், வயது 26, தச்சர், மாதம் ₹10,000 வருமானம். "
+            "விஸ்வகர்மா கடன் கிடைக்குமா?"
+        ),
+        "btn_check_eligibility": "குரல் / கேள்வி மூலம் தகுதி சரிபார்க்கவும்",
+        "warn_no_input": "முதலில் உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வி தட்டச்சு செய்யுங்கள்.",
+        # Understood Details strip
+        "understood_heading": "✅ புரிந்த விவரங்கள்",
+        "understood_transcript": "கேட்டது",
+        "understood_name": "பெயர்",
+        "understood_age": "வயது",
+        "understood_district": "மாவட்டம்",
+        "understood_occupation": "தொழில்",
+        "understood_income": "ஆண்டு வருமானம்",
+        "understood_unspecified": "குறிப்பிடவில்லை",
+        # Collapsible details drawer
+        "details_expander": "✏️ விவரங்களை சரிபார்க்கவும் / திருத்தவும்",
+        # Citizen Intake Form (inside drawer)
         "form_heading": "குடிமகன் விண்ணப்ப படிவம்",
         "label_name": "முழுப் பெயர்",
         "label_age": "வயது",
         "label_district": "மாவட்டம்",
+        "label_district_other": "மாவட்டம் / மாநிலம் குறிப்பிடவும்",
         "label_occupation": "தொழில்",
         "label_income": "ஆண்டு குடும்ப வருமானம் (₹)",
         "label_query": "உங்கள் கேள்வி (தமிழ் அல்லது English)",
         "placeholder_query": "திட்டம், கடன் அல்லது மானியம் பற்றிய கேள்வியை தமிழிலோ ஆங்கிலத்திலோ எழுதுங்கள்...",
-        "btn_analyze": "தகுதியை சரிபார்த்து ஆவணம் உருவாக்கவும்",
+        "btn_analyze": "திருத்திய விவரங்களுடன் மீண்டும் சரிபார்க்கவும்",
+        "btn_analyze_primary": "தகுதியை சரிபார்த்து ஆவணம் உருவாக்கவும்",
         "chk_force_fresh": "புதிய AI சரிபார்ப்பு",
         "warn_empty_query": "கேள்வியை உள்ளிடவும் (அல்லது பக்கப்பட்டியில் உள்ள டெமோ மாதிரியை தேர்ந்தெடுக்கவும்).",
+        # Income toggle
+        "income_toggle_monthly": "மாத வருமானம்",
+        "income_toggle_yearly": "ஆண்டு வருமானம்",
+        "income_annual_display": "= ₹{amount:,} / ஆண்டு",
         # Right panel
         "right_heading": "ஆதாரப்பூர்வ முடிவு & தானியங்கி செயல்முறை",
         "idle_banner": (
-            "குடிமகன் படிவத்தை நிரப்பவும் (அல்லது பக்கப்பட்டியில் டெமோ மாதிரியை தேர்ந்தெடுக்கவும்) "
-            "பிறகு **தகுதியை சரிபார்த்து ஆவணம் உருவாக்கவும்** பொத்தானை அழுத்தவும்."
+            "மேலே உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வியை தட்டச்சு செய்யுங்கள், "
+            "பிறகு **தகுதி சரிபார்க்கவும்** பொத்தானை அழுத்தவும் — "
+            "அல்லது பக்கப்பட்டியில் டெமோ மாதிரியை தேர்ந்தெடுக்கவும்."
         ),
         "eval_fail": "⚠️ சரிபார்ப்பு தோல்வி: {error}",
         "cache_badge": "✓ நினைவகத்திலிருந்து — 0 API அழைப்புகள்",
@@ -158,6 +221,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "dl_bi": "இருமொழி (.docx)",
         # Status tracker
         "status_running": "CivicRAG 2-நிலை செயல்முறை இயங்குகிறது...",
+        "status_extracting": "உங்கள் உள்ளீட்டிலிருந்து குடிமகன் சுயவிவரம் பிரித்தெடுக்கிறது...",
         "status_complete": "பகுப்பாய்வு முடிந்தது",
         "status_failed": "பகுப்பாய்வு தோல்வி",
     },
@@ -168,6 +232,68 @@ def _t(key: str) -> str:
     """Shorthand: get UI string for the active language."""
     lang = st.session_state.get("ui_lang", "en")
     return UI_TEXT[lang][key]
+
+
+# ── 38 Official Tamil Nadu Districts ────────────────────────────────────────
+
+TN_DISTRICTS: list[str] = [
+    "Ariyalur, Tamil Nadu",
+    "Chengalpattu, Tamil Nadu",
+    "Chennai, Tamil Nadu",
+    "Coimbatore, Tamil Nadu",
+    "Cuddalore, Tamil Nadu",
+    "Dharmapuri, Tamil Nadu",
+    "Dindigul, Tamil Nadu",
+    "Erode, Tamil Nadu",
+    "Kallakurichi, Tamil Nadu",
+    "Kancheepuram, Tamil Nadu",
+    "Kanyakumari, Tamil Nadu",
+    "Karur, Tamil Nadu",
+    "Krishnagiri, Tamil Nadu",
+    "Madurai, Tamil Nadu",
+    "Mayiladuthurai, Tamil Nadu",
+    "Nagapattinam, Tamil Nadu",
+    "Namakkal, Tamil Nadu",
+    "Nilgiris, Tamil Nadu",
+    "Perambalur, Tamil Nadu",
+    "Pudukkottai, Tamil Nadu",
+    "Ramanathapuram, Tamil Nadu",
+    "Ranipet, Tamil Nadu",
+    "Salem, Tamil Nadu",
+    "Sivaganga, Tamil Nadu",
+    "Tenkasi, Tamil Nadu",
+    "Thanjavur, Tamil Nadu",
+    "Theni, Tamil Nadu",
+    "Thoothukudi, Tamil Nadu",
+    "Tiruchirappalli, Tamil Nadu",
+    "Tirunelveli, Tamil Nadu",
+    "Tirupathur, Tamil Nadu",
+    "Tiruppur, Tamil Nadu",
+    "Tiruvallur, Tamil Nadu",
+    "Tiruvannamalai, Tamil Nadu",
+    "Tiruvarur, Tamil Nadu",
+    "Vellore, Tamil Nadu",
+    "Viluppuram, Tamil Nadu",
+    "Virudhunagar, Tamil Nadu",
+]
+
+# Selectbox options: "Not Specified" first, then 38 districts, then "Other"
+_DISTRICT_OPTIONS: list[str] = ["Not Specified"] + TN_DISTRICTS + ["Other"]
+
+
+def _district_selectbox_index(district_str: str) -> int:
+    """Return the index in _DISTRICT_OPTIONS for the given district string.
+
+    Falls back to 0 ("Not Specified") for empty/unrecognised values, and to
+    the last index ("Other") when the string is non-empty but not in the 38
+    official districts.
+    """
+    if not district_str or district_str.strip() in ("", "Not Specified"):
+        return 0
+    if district_str in _DISTRICT_OPTIONS:
+        return _DISTRICT_OPTIONS.index(district_str)
+    # Non-empty but not in canonical list → "Other"
+    return len(_DISTRICT_OPTIONS) - 1
 
 
 # ── Demo Presets ─────────────────────────────────────────────────────────────
@@ -234,19 +360,35 @@ VERDICT_STYLES: dict[str, tuple[str, str, str]] = {
 
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
+        # Core citizen profile fields
         "citizen_name": "Priya Dharshini",
         "citizen_age": 24,
         "citizen_district": "Coimbatore, Tamil Nadu",
         "citizen_occupation": "Unemployed B.E. Graduate",
         "citizen_income": 120000,
         "citizen_query": "",
+        # RAG results
         "rag_result": None,
         "rag_profile": None,
         "rag_error": None,
         "eval_counter": 0,
         "eval_cache": {},
+        # UI state
         "ui_lang": "en",
         "_prev_ui_lang": "en",
+        # Voice / quick-ask card state
+        "quick_ask_text": "",
+        "_last_intake_hash": "",
+        "_understood_profile": None,
+        # Details drawer state
+        "expand_details": False,
+        # Income mode: "yearly" or "monthly"
+        "income_mode": "yearly",
+        "citizen_income_monthly": 0,
+        # District "Other" custom text
+        "district_other_text": "",
+        # Cache-hit flag
+        "_cache_hit": False,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -257,6 +399,7 @@ def _clear_previous_result() -> None:
     """Immediately clear stale result and error so the right panel resets."""
     st.session_state["rag_result"] = None
     st.session_state["rag_error"] = None
+    st.session_state["_cache_hit"] = False
 
 
 def _apply_preset(preset: dict[str, Any]) -> None:
@@ -267,6 +410,20 @@ def _apply_preset(preset: dict[str, Any]) -> None:
     st.session_state["citizen_occupation"] = preset["occupation"]
     st.session_state["citizen_income"] = preset["income"]
     st.session_state["citizen_query"] = preset["query"]
+    # Populate quick_ask_text with the preset query so the voice card shows it
+    st.session_state["quick_ask_text"] = preset["query"]
+    # Set income mode to yearly (all presets use annual figures)
+    st.session_state["income_mode"] = "yearly"
+    # Clear "Other" district text if preset district is in the official list
+    if preset["district"] in _DISTRICT_OPTIONS:
+        st.session_state["district_other_text"] = ""
+    else:
+        st.session_state["district_other_text"] = preset["district"]
+    # Auto-expand the details drawer so judges can inspect preset inputs
+    st.session_state["expand_details"] = True
+    # Clear the understood-profile strip (it was from a previous voice/text run)
+    st.session_state["_understood_profile"] = None
+    st.session_state["_last_intake_hash"] = ""
 
 
 def _make_cache_key(profile: dict[str, Any], user_query: str) -> str:
@@ -277,6 +434,16 @@ def _make_cache_key(profile: dict[str, Any], user_query: str) -> str:
         ensure_ascii=False,
     )
     return normalized
+
+
+def _make_intake_hash(audio_bytes: bytes | None, text: str) -> str:
+    """MD5 hash of the audio bytes (if any) or text, used to gate extraction."""
+    h = hashlib.md5()
+    if audio_bytes:
+        h.update(audio_bytes)
+    else:
+        h.update(text.encode("utf-8", errors="replace"))
+    return h.hexdigest()
 
 
 def _render_verdict_banner(verdict: str, matched_scheme: str, model_used: str) -> None:
@@ -317,6 +484,109 @@ def _render_verdict_banner(verdict: str, matched_scheme: str, model_used: str) -
         """,
         unsafe_allow_html=True,
     )
+
+
+def _render_understood_strip(extracted: Any) -> None:
+    """Render the compact 'Understood Details' summary after voice/text extraction."""
+    unspecified = _t("understood_unspecified")
+
+    name_val = extracted.full_name or unspecified
+    age_val = str(extracted.age) if extracted.age is not None else unspecified
+    district_val = extracted.district or unspecified
+    occupation_val = extracted.occupation or unspecified
+    income_val = f"₹{extracted.annual_income:,}" if extracted.annual_income is not None else unspecified
+    transcript_val = (extracted.transcript or "").strip()
+
+    st.markdown(
+        f"""
+        <div style="
+            background: linear-gradient(135deg, #EFF6FF 0%, #F0FDF4 100%);
+            border: 1px solid #BFDBFE;
+            border-left: 5px solid #2563EB;
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin: 10px 0 14px 0;
+        ">
+            <div style="font-weight:700; font-size:0.95rem; color:#1D4ED8; margin-bottom:8px;">
+                {_t("understood_heading")}
+            </div>
+            <div style="font-size:0.82rem; color:#374151; line-height:1.6;">
+                <div style="margin-bottom:4px;">
+                    🗣️ <strong>{_t("understood_transcript")}:</strong>
+                    <em>{html.escape(transcript_val[:200])}{'…' if len(transcript_val) > 200 else ''}</em>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:6px 20px; margin-top:6px;">
+                    <span>👤 <strong>{_t("understood_name")}:</strong> {html.escape(name_val)}</span>
+                    <span>🎂 <strong>{_t("understood_age")}:</strong> {html.escape(age_val)}</span>
+                    <span>📍 <strong>{_t("understood_district")}:</strong> {html.escape(district_val)}</span>
+                    <span>🔧 <strong>{_t("understood_occupation")}:</strong> {html.escape(occupation_val)}</span>
+                    <span>💰 <strong>{_t("understood_income")}:</strong> {html.escape(income_val)}</span>
+                </div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool) -> None:
+    """Check cache, then call evaluate_citizen and store results in session state."""
+    cache_key = _make_cache_key(profile, query_text)
+    cache: dict[str, Any] = st.session_state["eval_cache"]
+
+    if not force_fresh and cache_key in cache:
+        st.session_state["rag_result"] = cache[cache_key]
+        st.session_state["rag_profile"] = profile
+        st.session_state["rag_error"] = None
+        st.session_state["eval_counter"] += 1
+        st.session_state["_cache_hit"] = True
+    else:
+        with st.status(_t("status_running"), expanded=True) as status:
+            try:
+                def _status_callback(msg: str) -> None:
+                    st.write(msg)
+
+                result = evaluate_citizen(
+                    profile,
+                    query_text,
+                    status_callback=_status_callback,
+                )
+                st.session_state["rag_result"] = result
+                st.session_state["rag_profile"] = profile
+                st.session_state["rag_error"] = None
+                st.session_state["eval_counter"] += 1
+                st.session_state["_cache_hit"] = False
+                cache[cache_key] = result
+
+                status.update(
+                    label=_t("status_complete"),
+                    state="complete",
+                    expanded=False,
+                )
+            except Exception as exc:
+                st.session_state["rag_result"] = None
+                st.session_state["rag_error"] = str(exc)
+                status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+
+
+def _resolve_annual_income() -> int:
+    """Return the final annual income integer, converting monthly if needed."""
+    if st.session_state.get("income_mode") == "monthly":
+        return int(st.session_state.get("citizen_income_monthly", 0)) * 12
+    return int(st.session_state.get("citizen_income", 0))
+
+
+def _resolve_district() -> str:
+    """Return the final district string from selectbox + optional Other text."""
+    sel = st.session_state.get("citizen_district", "Not Specified")
+    if sel == "Other":
+        other = st.session_state.get("district_other_text", "").strip()
+        return other if other else "Not Specified"
+    return sel if sel and sel != "Not Specified" else "Not Specified"
 
 
 def _render_sidebar() -> None:
@@ -390,7 +660,6 @@ def _render_sidebar() -> None:
 
 def _render_lang_switcher() -> None:
     """Top-right English / தமிழ் toggle that preserves form state."""
-    # Place the switcher in a right-aligned narrow column
     _spacer, _lang_col = st.columns([4, 1])
     with _lang_col:
         lang_options = ["English", "தமிழ்"]
@@ -409,24 +678,285 @@ def _render_lang_switcher() -> None:
             label_visibility="collapsed",
         )
 
-        # If user deselects (clicks current choice again → None), fall back
-        # to the previous language so the UI never goes blank.
         if selected is None:
             selected = current_display
 
         new_code = lang_map[selected]
 
-        # Only update if changed — avoids unnecessary reruns
         if new_code != current_code:
             st.session_state["_prev_ui_lang"] = current_code
             st.session_state["ui_lang"] = new_code
             st.rerun()
 
 
+# ── Left Column UI helpers ───────────────────────────────────────────────────
+
+def _render_voice_card(force_fresh: bool) -> None:
+    """Render the primary 'Speak or Ask First' card and handle its CTA button."""
+    st.markdown(
+        f"""
+        <div style="
+            background: linear-gradient(135deg, #F8FAFF 0%, #F0FFF4 100%);
+            border: 1.5px solid #C7D2FE;
+            border-radius: 12px;
+            padding: 16px 18px 10px 18px;
+            margin-bottom: 16px;
+        ">
+            <div style="font-size:1.1rem; font-weight:700; color:#1E3A8A; margin-bottom:4px;">
+                🎙️ {html.escape(_t("voice_card_heading"))}
+            </div>
+            <div style="font-size:0.83rem; color:#475569; margin-bottom:12px;">
+                {html.escape(_t("voice_card_subheading"))}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Voice recorder — on_change="ignore" so finishing a recording does NOT
+    # trigger a rerun before the citizen clicks the CTA button.
+    audio_val = st.audio_input(
+        _t("voice_label"),
+        sample_rate=16000,
+        key="citizen_audio",
+        on_change="ignore",
+    )
+
+    # Single plain-language question box
+    st.text_area(
+        _t("quick_ask_label"),
+        key="quick_ask_text",
+        height=100,
+        placeholder=_t("quick_ask_placeholder"),
+    )
+
+    # Primary CTA
+    if st.button(
+        _t("btn_check_eligibility"),
+        type="primary",
+        width="stretch",
+        key="btn_check_eligibility",
+    ):
+        _clear_previous_result()
+
+        # Determine input source: prefer audio, fall back to text
+        audio_bytes: bytes | None = None
+        if audio_val is not None:
+            # Use .getvalue() so the buffer never drains on subsequent reruns
+            audio_bytes = audio_val.getvalue()
+
+        raw_text: str = st.session_state.get("quick_ask_text", "").strip()
+
+        if not audio_bytes and not raw_text:
+            st.warning(_t("warn_no_input"))
+            return
+
+        # Hash-gate extraction so language switches / download clicks never re-trigger it
+        new_hash = _make_intake_hash(audio_bytes, raw_text)
+        last_hash = st.session_state.get("_last_intake_hash", "")
+
+        if new_hash != last_hash:
+            # Need to (re-)extract
+            with st.status(_t("status_extracting"), expanded=True) as extraction_status:
+                try:
+                    def _ext_cb(msg: str) -> None:
+                        st.write(msg)
+
+                    extraction_result = extract_citizen_profile(
+                        audio_bytes=audio_bytes if audio_bytes else None,
+                        audio_mime="audio/wav",
+                        raw_text=raw_text if raw_text else None,
+                        status_callback=_ext_cb,
+                    )
+                    extracted = extraction_result["profile"]
+                    st.session_state["_understood_profile"] = extracted
+                    st.session_state["_last_intake_hash"] = new_hash
+
+                    extraction_status.update(
+                        label=_t("status_complete"),
+                        state="complete",
+                        expanded=False,
+                    )
+                except Exception as exc:
+                    st.session_state["rag_error"] = str(exc)
+                    extraction_status.update(
+                        label=_t("status_failed"),
+                        state="error",
+                        expanded=True,
+                    )
+                    return
+        else:
+            extracted = st.session_state.get("_understood_profile")
+
+        if extracted is None:
+            return
+
+        # Populate the detailed form from extracted profile — reset unspecified fields
+        # so Priya Dharshini's defaults NEVER bleed into another citizen's evaluation.
+        st.session_state["citizen_name"] = extracted.full_name or ""
+        st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
+        # Map extracted district into the dropdown
+        extracted_district = extracted.district or ""
+        if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
+            st.session_state["citizen_district"] = extracted_district
+            st.session_state["district_other_text"] = ""
+        elif extracted_district:
+            # Non-empty but not in canonical list → park in Other text
+            st.session_state["citizen_district"] = "Other"
+            st.session_state["district_other_text"] = extracted_district
+        else:
+            st.session_state["citizen_district"] = "Not Specified"
+            st.session_state["district_other_text"] = ""
+
+        st.session_state["citizen_occupation"] = extracted.occupation or ""
+        # Always use yearly income from extraction (already annualised by the model)
+        annual_income = extracted.annual_income if extracted.annual_income is not None else 0
+        st.session_state["citizen_income"] = annual_income
+        st.session_state["citizen_income_monthly"] = 0
+        st.session_state["income_mode"] = "yearly"
+
+        # Use citizen_query from extraction; fall back to the typed text
+        query_from_extraction = (extracted.citizen_query or "").strip()
+        query_text = query_from_extraction or raw_text
+
+        # Build the profile dict — use "Not specified" strings for unspecified fields
+        profile = {
+            "name": extracted.full_name or "Not specified",
+            "age": extracted.age if extracted.age is not None else "Not specified",
+            "district": _resolve_district() or "Not specified",
+            "occupation": extracted.occupation or "Not specified",
+            "annual_family_income": annual_income if annual_income else "Not specified",
+        }
+
+        # Proceed immediately to evaluation (one-click flow)
+        _run_evaluation(profile, query_text, force_fresh)
+
+    # Show the Understood Details strip if extraction has run
+    understood = st.session_state.get("_understood_profile")
+    if understood is not None:
+        _render_understood_strip(understood)
+
+
+def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
+    """Render the collapsible 'Review / Edit Citizen Details' drawer."""
+    expanded = st.session_state.get("expand_details", False)
+
+    with st.expander(_t("details_expander"), expanded=expanded):
+        st.caption(_t("form_heading"))
+
+        # Full Name
+        st.text_input(_t("label_name"), key="citizen_name")
+
+        # Age
+        raw_age = st.session_state.get("citizen_age", 0)
+        age_val = int(raw_age) if raw_age else 0
+        # Clamp to valid range for the widget; 0 means unspecified
+        age_display = max(0, min(120, age_val))
+        st.number_input(
+            _t("label_age"),
+            min_value=0,
+            max_value=120,
+            step=1,
+            key="citizen_age",
+            help="0 = not specified",
+        )
+
+        # 38-district dropdown
+        current_district = st.session_state.get("citizen_district", "Not Specified")
+        district_idx = _district_selectbox_index(current_district)
+        st.selectbox(
+            _t("label_district"),
+            options=_DISTRICT_OPTIONS,
+            index=district_idx,
+            key="citizen_district",
+        )
+        if st.session_state.get("citizen_district") == "Other":
+            st.text_input(
+                _t("label_district_other"),
+                key="district_other_text",
+                placeholder="e.g. Puducherry",
+            )
+
+        # Occupation
+        st.text_input(_t("label_occupation"), key="citizen_occupation")
+
+        # Monthly / Yearly income toggle
+        lang = st.session_state.get("ui_lang", "en")
+        income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
+        current_mode = st.session_state.get("income_mode", "yearly")
+        default_toggle = income_opts[0] if current_mode == "monthly" else income_opts[1]
+
+        selected_mode = st.segmented_control(
+            "",
+            options=income_opts,
+            default=default_toggle,
+            selection_mode="single",
+            key="_income_toggle",
+            label_visibility="collapsed",
+        )
+        if selected_mode is None:
+            selected_mode = default_toggle
+        st.session_state["income_mode"] = "monthly" if selected_mode == income_opts[0] else "yearly"
+
+        if st.session_state["income_mode"] == "monthly":
+            monthly_val = st.session_state.get("citizen_income_monthly", 0)
+            st.number_input(
+                _t("income_toggle_monthly"),
+                min_value=0,
+                step=1000,
+                key="citizen_income_monthly",
+            )
+            annual_computed = int(st.session_state.get("citizen_income_monthly", 0)) * 12
+            st.caption(_t("income_annual_display").format(amount=annual_computed))
+            # Sync annual field
+            st.session_state["citizen_income"] = annual_computed
+        else:
+            st.number_input(
+                _t("label_income"),
+                min_value=0,
+                step=10000,
+                key="citizen_income",
+            )
+
+        # Citizen Query
+        st.text_area(
+            _t("label_query"),
+            key="citizen_query",
+            height=120,
+            placeholder=_t("placeholder_query"),
+        )
+
+        # Force Fresh checkbox
+        force_fresh_inside = st.checkbox(_t("chk_force_fresh"), value=False, key="_force_fresh_drawer")
+        force_fresh_ref[0] = force_fresh_ref[0] or force_fresh_inside
+
+        # Secondary Re-check button
+        if st.button(
+            _t("btn_analyze"),
+            type="secondary",
+            width="stretch",
+            key="btn_recheck",
+        ):
+            _clear_previous_result()
+            query_text = st.session_state.get("citizen_query", "").strip()
+            if not query_text:
+                st.warning(_t("warn_empty_query"))
+            else:
+                annual_income = _resolve_annual_income()
+                district = _resolve_district()
+                profile = {
+                    "name": st.session_state["citizen_name"].strip() or "Not specified",
+                    "age": int(st.session_state["citizen_age"]) or "Not specified",
+                    "district": district or "Not specified",
+                    "occupation": st.session_state["citizen_occupation"].strip() or "Not specified",
+                    "annual_family_income": annual_income if annual_income else "Not specified",
+                }
+                _run_evaluation(profile, query_text, force_fresh_inside)
+
+
 def main() -> None:
     _init_session_state()
 
-    # Language switcher at the very top
     _render_lang_switcher()
 
     st.title(_t("page_title"))
@@ -436,99 +966,21 @@ def main() -> None:
 
     col_left, col_right = st.columns([1, 1.35], gap="large")
 
-    # ── Left Column: Citizen Intake Form ─────────────────────────────────────
+    # ── Left Column ───────────────────────────────────────────────────────────
     with col_left:
-        st.subheader(_t("form_heading"))
-        st.text_input(_t("label_name"), key="citizen_name")
-        st.number_input(_t("label_age"), min_value=1, max_value=120, step=1, key="citizen_age")
-        st.text_input(_t("label_district"), key="citizen_district")
-        st.text_input(_t("label_occupation"), key="citizen_occupation")
-        st.number_input(
-            _t("label_income"),
-            min_value=0,
-            step=10000,
-            key="citizen_income",
-        )
-        st.text_area(
-            _t("label_query"),
-            key="citizen_query",
-            height=150,
-            placeholder=_t("placeholder_query"),
-        )
+        # Mutable container so the drawer button can share the force-fresh flag
+        force_fresh_ref: list[bool] = [False]
 
-        force_fresh = st.checkbox(_t("chk_force_fresh"), value=False)
+        # 1. Primary "Speak or Ask First" card
+        _render_voice_card(force_fresh=False)
 
-        if st.button(
-            _t("btn_analyze"),
-            type="primary",
-            width="stretch",
-        ):
-            # Fix #1: Clear stale result/error immediately on click
-            _clear_previous_result()
+        # 2. Collapsible "Review / Edit Citizen Details" drawer
+        _render_details_drawer(force_fresh_ref)
 
-            query_text = st.session_state["citizen_query"].strip()
-            if not query_text:
-                st.warning(_t("warn_empty_query"))
-            else:
-                profile = {
-                    "name": st.session_state["citizen_name"].strip() or "Applicant",
-                    "age": int(st.session_state["citizen_age"]),
-                    "district": st.session_state["citizen_district"].strip(),
-                    "occupation": st.session_state["citizen_occupation"].strip(),
-                    "annual_family_income": int(st.session_state["citizen_income"]),
-                }
-
-                # Fix #3: Check session cache first
-                cache_key = _make_cache_key(profile, query_text)
-                cache: dict[str, Any] = st.session_state["eval_cache"]
-
-                if not force_fresh and cache_key in cache:
-                    # Serve from cache
-                    st.session_state["rag_result"] = cache[cache_key]
-                    st.session_state["rag_profile"] = profile
-                    st.session_state["rag_error"] = None
-                    st.session_state["eval_counter"] += 1
-                    st.session_state["_cache_hit"] = True
-                else:
-                    # Fix #2: Live Agent Status Tracker with st.status
-                    with st.status(_t("status_running"), expanded=True) as status:
-                        try:
-                            def _status_callback(msg: str) -> None:
-                                st.write(msg)
-
-                            result = evaluate_citizen(
-                                profile,
-                                query_text,
-                                status_callback=_status_callback,
-                            )
-                            st.session_state["rag_result"] = result
-                            st.session_state["rag_profile"] = profile
-                            st.session_state["rag_error"] = None
-                            st.session_state["eval_counter"] += 1
-                            st.session_state["_cache_hit"] = False
-
-                            # Update cache with fresh result
-                            cache[cache_key] = result
-
-                            status.update(
-                                label=_t("status_complete"),
-                                state="complete",
-                                expanded=False,
-                            )
-                        except Exception as exc:
-                            st.session_state["rag_result"] = None
-                            st.session_state["rag_error"] = str(exc)
-                            status.update(
-                                label=_t("status_failed"),
-                                state="error",
-                                expanded=True,
-                            )
-
-    # ── Right Column: Grounded Decision & Automated Workflow ─────────────────
+    # ── Right Column: Grounded Decision & Automated Workflow ──────────────────
     with col_right:
         st.subheader(_t("right_heading"))
 
-        # Show stored error cleanly (no raw traceback)
         stored_error = st.session_state.get("rag_error")
         if stored_error:
             st.error(_t("eval_fail").format(error=stored_error))
@@ -541,7 +993,7 @@ def main() -> None:
             st.info(_t("idle_banner"))
             return
 
-        # Show cache-hit badge if applicable
+        # Cache-hit badge
         if st.session_state.get("_cache_hit"):
             st.markdown(
                 '<span style="'
