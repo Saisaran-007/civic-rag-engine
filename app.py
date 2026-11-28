@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import hashlib
 import html
+import io
 import json
 from pathlib import Path
 from typing import Any
 
+from gtts import gTTS
 import streamlit as st
 
 from doc_generator import build_letter_docx
@@ -129,6 +131,15 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_extracting": "Extracting citizen profile from your input...",
         "status_complete": "Analysis complete",
         "status_failed": "Analysis failed",
+        # Voice-out (TTS)
+        "btn_listen_ta": "🔊 தமிழில் கேளுங்கள்",
+        "btn_listen_en": "🔊 Listen in English",
+        "tts_warning": (
+            "⚠️ Voice playback is temporarily unavailable (rate-limited or offline). / "
+            "குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை."
+        ),
+        "tts_audio_alt_ta": "Tamil voice summary of the eligibility verdict",
+        "tts_audio_alt_en": "English voice summary of the eligibility verdict",
     },
     "ta": {
         # Page chrome
@@ -224,6 +235,15 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_extracting": "உங்கள் உள்ளீட்டிலிருந்து குடிமகன் சுயவிவரம் பிரித்தெடுக்கிறது...",
         "status_complete": "பகுப்பாய்வு முடிந்தது",
         "status_failed": "பகுப்பாய்வு தோல்வி",
+        # Voice-out (TTS)
+        "btn_listen_ta": "🔊 தமிழில் கேளுங்கள்",
+        "btn_listen_en": "🔊 Listen in English",
+        "tts_warning": (
+            "⚠️ குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை (இணைய இணைப்பு அல்லது வரம்பு). / "
+            "Voice playback is temporarily unavailable."
+        ),
+        "tts_audio_alt_ta": "தகுதி முடிவின் தமிழ் குரல் விளக்கம்",
+        "tts_audio_alt_en": "தகுதி முடிவின் ஆங்கில குரல் விளக்கம்",
     },
 }
 
@@ -373,6 +393,8 @@ def _init_session_state() -> None:
         "rag_error": None,
         "eval_counter": 0,
         "eval_cache": {},
+        "tts_cache": {},
+        "_tts_active_lang": None,
         # UI state
         "ui_lang": "en",
         "_prev_ui_lang": "en",
@@ -400,6 +422,7 @@ def _clear_previous_result() -> None:
     st.session_state["rag_result"] = None
     st.session_state["rag_error"] = None
     st.session_state["_cache_hit"] = False
+    st.session_state["_tts_active_lang"] = None
 
 
 def _apply_preset(preset: dict[str, Any]) -> None:
@@ -444,6 +467,69 @@ def _make_intake_hash(audio_bytes: bytes | None, text: str) -> str:
     else:
         h.update(text.encode("utf-8", errors="replace"))
     return h.hexdigest()
+
+
+_VERDICT_SPOKEN: dict[str, dict[str, str]] = {
+    "en": {
+        "ELIGIBLE": "Eligible",
+        "INELIGIBLE": "Ineligible",
+        "NEEDS_VERIFICATION": "Needs verification",
+        "NOT_IN_DOCUMENT": "Not in document",
+    },
+    "ta": {
+        "ELIGIBLE": "தகுதியுடையவர்",
+        "INELIGIBLE": "தகுதியற்றவர்",
+        "NEEDS_VERIFICATION": "சரிபார்ப்பு தேவை",
+        "NOT_IN_DOCUMENT": "ஆவணத்தில் இல்லை",
+    },
+}
+
+
+def _build_verdict_speech_text(assessment: dict[str, Any], lang_code: str) -> str:
+    """Compose spoken verdict + explanation text for the requested language."""
+    verdict = str(assessment.get("verdict") or "NOT_IN_DOCUMENT")
+    spoken_verdict = _VERDICT_SPOKEN.get(lang_code, _VERDICT_SPOKEN["en"]).get(
+        verdict, verdict.replace("_", " ")
+    )
+    if lang_code == "ta":
+        explanation = (assessment.get("summary_ta") or "").strip()
+        prefix = f"முடிவு: {spoken_verdict}."
+    else:
+        explanation = (assessment.get("summary_en") or "").strip()
+        prefix = f"Verdict: {spoken_verdict}."
+    if not explanation:
+        explanation = (assessment.get("abstention_note") or "").strip()
+    return f"{prefix} {explanation}".strip()
+
+
+def _generate_verdict_audio(text: str, lang_code: str) -> bytes | None:
+    """Generate and cache MP3 speech bytes via gTTS on demand."""
+    clean_text = (
+        text.replace("**", "")
+        .replace("*", "")
+        .replace("#", "")
+        .replace("`", "")
+        .strip()
+    )
+    if not clean_text:
+        return None
+
+    cache: dict[str, bytes] = st.session_state.setdefault("tts_cache", {})
+    cache_key = hashlib.md5(f"{lang_code}:{text}".encode("utf-8")).hexdigest()
+    if cache_key in cache:
+        return cache[cache_key]
+
+    try:
+        buf = io.BytesIO()
+        tts = gTTS(text=clean_text, lang=lang_code)
+        tts.write_to_fp(buf)
+        audio_bytes = buf.getvalue()
+        if not audio_bytes:
+            return None
+        cache[cache_key] = audio_bytes
+        return audio_bytes
+    except Exception:
+        return None
 
 
 def _render_verdict_banner(verdict: str, matched_scheme: str, model_used: str) -> None:
@@ -1042,6 +1128,32 @@ def main() -> None:
                 st.write(assessment.get("summary_en", ""))
             with tab_second:
                 st.write(assessment.get("summary_ta", ""))
+
+        # On-Demand Voice-Out ("Listen / தமிழில் கேளுங்கள்")
+        tts_just_clicked = False
+        with st.container(horizontal=True):
+            if st.button(_t("btn_listen_ta"), key="btn_listen_ta"):
+                st.session_state["_tts_active_lang"] = "ta"
+                tts_just_clicked = True
+            if st.button(_t("btn_listen_en"), key="btn_listen_en"):
+                st.session_state["_tts_active_lang"] = "en"
+                tts_just_clicked = True
+
+        active_tts_lang = st.session_state.get("_tts_active_lang")
+        if active_tts_lang in ("ta", "en"):
+            speech_text = _build_verdict_speech_text(assessment, active_tts_lang)
+            audio_bytes = _generate_verdict_audio(speech_text, active_tts_lang)
+            if audio_bytes:
+                alt_key = "tts_audio_alt_ta" if active_tts_lang == "ta" else "tts_audio_alt_en"
+                st.audio(
+                    audio_bytes,
+                    format="audio/mpeg",
+                    autoplay=tts_just_clicked,
+                    alt=_t(alt_key),
+                )
+            else:
+                st.session_state["_tts_active_lang"] = None
+                st.warning(_t("tts_warning"))
 
         # Rule-by-Rule Verification
         rule_checks = assessment.get("rule_checks") or []
