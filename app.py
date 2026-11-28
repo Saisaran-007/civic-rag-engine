@@ -20,6 +20,7 @@ import hashlib
 import html
 import io
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
             "Can I get a Vishwakarma loan?"
         ),
         "btn_check_eligibility": "Check Eligibility from Voice / Message",
+        "btn_clear": "🔄 Clear / New Citizen",
         "warn_no_input": "Please record your voice or type a question first.",
         # Understood Details strip
         "understood_heading": "✅ Understood Details",
@@ -173,6 +175,7 @@ UI_TEXT: dict[str, dict[str, str]] = {
             "விஸ்வகர்மா கடன் கிடைக்குமா?"
         ),
         "btn_check_eligibility": "குரல் / கேள்வி மூலம் தகுதி சரிபார்க்கவும்",
+        "btn_clear": "🔄 அழித்து புதிதாகத் தொடங்கு",
         "warn_no_input": "முதலில் உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வி தட்டச்சு செய்யுங்கள்.",
         # Understood Details strip
         "understood_heading": "✅ புரிந்த விவரங்கள்",
@@ -370,11 +373,12 @@ DEMO_PRESETS: list[dict[str, Any]] = [
     },
 ]
 
-VERDICT_STYLES: dict[str, tuple[str, str, str]] = {
-    "ELIGIBLE": ("#ECFDF5", "#047857", "#A7F3D0"),
-    "INELIGIBLE": ("#FEF2F2", "#B91C1C", "#FECACA"),
-    "NEEDS_VERIFICATION": ("#FFFBEB", "#B45309", "#FDE68A"),
-    "NOT_IN_DOCUMENT": ("#F3F4F6", "#374151", "#D1D5DB"),
+VERDICT_STYLES: dict[str, tuple[str, str]] = {
+    "ELIGIBLE": ("rgba(255,255,255,0.04)", "#10B981"),
+    "INELIGIBLE": ("rgba(255,255,255,0.04)", "#EF4444"),
+    "NOT_ELIGIBLE": ("rgba(255,255,255,0.04)", "#EF4444"),
+    "NEEDS_VERIFICATION": ("rgba(255,255,255,0.04)", "#F59E0B"),
+    "NOT_IN_DOCUMENT": ("rgba(255,255,255,0.04)", "#6B7280"),
 }
 
 
@@ -402,6 +406,8 @@ def _init_session_state() -> None:
         "quick_ask_text": "",
         "_last_intake_hash": "",
         "_understood_profile": None,
+        # Audio widget version counter (increment to clear recorded waveform)
+        "audio_widget_version": 0,
         # Details drawer state
         "expand_details": False,
         # Income mode: "yearly" or "monthly"
@@ -423,6 +429,23 @@ def _clear_previous_result() -> None:
     st.session_state["rag_error"] = None
     st.session_state["_cache_hit"] = False
     st.session_state["_tts_active_lang"] = None
+
+
+def _reset_citizen() -> None:
+    """Full clear: wipe voice waveform, text, form, verdict, and understood strip."""
+    _clear_previous_result()
+    st.session_state["audio_widget_version"] = st.session_state.get("audio_widget_version", 0) + 1
+    st.session_state["quick_ask_text"] = ""
+    st.session_state["citizen_name"] = ""
+    st.session_state["citizen_age"] = 0
+    st.session_state["citizen_district"] = "Not Specified"
+    st.session_state["district_other_text"] = ""
+    st.session_state["citizen_occupation"] = ""
+    st.session_state["citizen_income"] = 0
+    st.session_state["citizen_income_monthly"] = 0
+    st.session_state["income_mode"] = "yearly"
+    st.session_state["_understood_profile"] = None
+    st.session_state["_last_intake_hash"] = ""
 
 
 def _apply_preset(preset: dict[str, Any]) -> None:
@@ -533,37 +556,37 @@ def _generate_verdict_audio(text: str, lang_code: str) -> bytes | None:
 
 
 def _render_verdict_banner(verdict: str, matched_scheme: str, model_used: str) -> None:
-    bg, fg, border = VERDICT_STYLES.get(verdict, VERDICT_STYLES["NOT_IN_DOCUMENT"])
+    bg, accent = VERDICT_STYLES.get(verdict, VERDICT_STYLES["NOT_IN_DOCUMENT"])
     safe_verdict = html.escape(verdict)
     safe_scheme = html.escape(matched_scheme)
     safe_model = html.escape(model_used or "unknown")
     st.markdown(
         f"""
         <div style="
-            background-color: {bg};
-            border: 1px solid {border};
-            border-left: 6px solid {fg};
-            border-radius: 8px;
+            background: {bg};
+            border: 1px solid rgba(255,255,255,0.12);
+            border-left: 5px solid {accent};
+            border-radius: 10px;
             padding: 14px 18px;
             margin-bottom: 12px;
         ">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                <span style="font-size:1.15rem; font-weight:700; color:{fg};">
+                <span style="font-size:1.15rem; font-weight:700; color:{accent};">
                     {_t("verdict_label")}: {safe_verdict}
                 </span>
                 <span style="
-                    background-color:#FFFFFF;
-                    color:{fg};
-                    border:1px solid {border};
-                    border-radius:999px;
-                    padding:2px 10px;
-                    font-size:0.8rem;
-                    font-weight:600;
+                    background: rgba(255,255,255,0.08);
+                    color: var(--text-color, #E5E7EB);
+                    border: 1px solid rgba(255,255,255,0.16);
+                    border-radius: 999px;
+                    padding: 2px 10px;
+                    font-size: 0.8rem;
+                    font-weight: 600;
                 ">
                     {_t("model_label")}: {safe_model}
                 </span>
             </div>
-            <div style="margin-top:6px; font-size:0.95rem; color:#1F2937;">
+            <div style="margin-top:6px; font-size:0.95rem; color: var(--text-color, #E5E7EB);">
                 <strong>{_t("matched_scheme_label")}:</strong> {safe_scheme}
             </div>
         </div>
@@ -586,17 +609,17 @@ def _render_understood_strip(extracted: Any) -> None:
     st.markdown(
         f"""
         <div style="
-            background: linear-gradient(135deg, #EFF6FF 0%, #F0FDF4 100%);
-            border: 1px solid #BFDBFE;
-            border-left: 5px solid #2563EB;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-left: 5px solid #3B82F6;
             border-radius: 10px;
             padding: 12px 16px;
             margin: 10px 0 14px 0;
         ">
-            <div style="font-weight:700; font-size:0.95rem; color:#1D4ED8; margin-bottom:8px;">
+            <div style="font-weight:700; font-size:0.95rem; color:#60A5FA; margin-bottom:8px;">
                 {_t("understood_heading")}
             </div>
-            <div style="font-size:0.82rem; color:#374151; line-height:1.6;">
+            <div style="font-size:0.82rem; color: var(--text-color, #E5E7EB); line-height:1.6;">
                 <div style="margin-bottom:4px;">
                     🗣️ <strong>{_t("understood_transcript")}:</strong>
                     <em>{html.escape(transcript_val[:200])}{'…' if len(transcript_val) > 200 else ''}</em>
@@ -629,6 +652,8 @@ def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool)
     else:
         with st.status(_t("status_running"), expanded=True) as status:
             try:
+                pipeline_start = time.perf_counter()
+
                 def _status_callback(msg: str) -> None:
                     st.write(msg)
 
@@ -637,6 +662,8 @@ def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool)
                     query_text,
                     status_callback=_status_callback,
                 )
+                pipeline_elapsed = time.perf_counter() - pipeline_start
+
                 st.session_state["rag_result"] = result
                 st.session_state["rag_profile"] = profile
                 st.session_state["rag_error"] = None
@@ -645,7 +672,7 @@ def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool)
                 cache[cache_key] = result
 
                 status.update(
-                    label=_t("status_complete"),
+                    label=f"✓ {_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
                     state="complete",
                     expanded=False,
                 )
@@ -775,6 +802,40 @@ def _render_lang_switcher() -> None:
             st.rerun()
 
 
+def _render_header_with_lang() -> None:
+    """Render title and English|தமிழ் switcher side-by-side at the page top (Fix 4)."""
+    title_col, lang_col = st.columns([4.2, 1], vertical_alignment="center")
+    with title_col:
+        st.title(_t("page_title"))
+        st.caption(_t("page_subtitle"))
+    with lang_col:
+        lang_options = ["English", "தமிழ்"]
+        lang_map = {"English": "en", "தமிழ்": "ta"}
+        reverse_map = {"en": "English", "ta": "தமிழ்"}
+
+        current_code = st.session_state.get("ui_lang", "en")
+        current_display = reverse_map.get(current_code, "English")
+
+        selected = st.segmented_control(
+            "🌐",
+            options=lang_options,
+            default=current_display,
+            selection_mode="single",
+            key="_lang_switcher_seg",
+            label_visibility="collapsed",
+        )
+
+        if selected is None:
+            selected = current_display
+
+        new_code = lang_map[selected]
+
+        if new_code != current_code:
+            st.session_state["_prev_ui_lang"] = current_code
+            st.session_state["ui_lang"] = new_code
+            st.rerun()
+
+
 # ── Left Column UI helpers ───────────────────────────────────────────────────
 
 def _render_voice_card(force_fresh: bool) -> None:
@@ -782,16 +843,17 @@ def _render_voice_card(force_fresh: bool) -> None:
     st.markdown(
         f"""
         <div style="
-            background: linear-gradient(135deg, #F8FAFF 0%, #F0FFF4 100%);
-            border: 1.5px solid #C7D2FE;
+            background: rgba(255, 255, 255, 0.04);
+            border: 1.5px solid rgba(255, 255, 255, 0.12);
+            border-left: 5px solid #3B82F6;
             border-radius: 12px;
             padding: 16px 18px 10px 18px;
             margin-bottom: 16px;
         ">
-            <div style="font-size:1.1rem; font-weight:700; color:#1E3A8A; margin-bottom:4px;">
+            <div style="font-size:1.1rem; font-weight:700; color:#60A5FA; margin-bottom:4px;">
                 🎙️ {html.escape(_t("voice_card_heading"))}
             </div>
-            <div style="font-size:0.83rem; color:#475569; margin-bottom:12px;">
+            <div style="font-size:0.83rem; color: var(--text-color, #CBD5E1); margin-bottom:12px;">
                 {html.escape(_t("voice_card_subheading"))}
             </div>
         </div>
@@ -804,7 +866,7 @@ def _render_voice_card(force_fresh: bool) -> None:
     audio_val = st.audio_input(
         _t("voice_label"),
         sample_rate=16000,
-        key="citizen_audio",
+        key=f"citizen_audio_{st.session_state['audio_widget_version']}",
         on_change="ignore",
     )
 
@@ -816,13 +878,26 @@ def _render_voice_card(force_fresh: bool) -> None:
         placeholder=_t("quick_ask_placeholder"),
     )
 
-    # Primary CTA
-    if st.button(
-        _t("btn_check_eligibility"),
-        type="primary",
-        width="stretch",
-        key="btn_check_eligibility",
-    ):
+    # Primary CTA + Clear button side-by-side
+    cta_col, clear_col = st.columns([3, 1])
+    with cta_col:
+        check_clicked = st.button(
+            _t("btn_check_eligibility"),
+            type="primary",
+            width="stretch",
+            key="btn_check_eligibility",
+        )
+    with clear_col:
+        if st.button(
+            _t("btn_clear"),
+            type="secondary",
+            width="stretch",
+            key="btn_clear_citizen",
+        ):
+            _reset_citizen()
+            st.rerun()
+
+    if check_clicked:
         _clear_previous_result()
 
         # Determine input source: prefer audio, fall back to text
@@ -841,12 +916,17 @@ def _render_voice_card(force_fresh: bool) -> None:
         new_hash = _make_intake_hash(audio_bytes, raw_text)
         last_hash = st.session_state.get("_last_intake_hash", "")
 
-        if new_hash != last_hash:
-            # Need to (re-)extract
-            with st.status(_t("status_extracting"), expanded=True) as extraction_status:
+        # ── Single unified st.status for the entire 2-stage pipeline ──────────
+        with st.status(_t("status_running"), expanded=True) as pipeline_status:
+            pipeline_start = time.perf_counter()
+
+            if new_hash != last_hash:
+                # Stage 1: Extract citizen profile
+                stage1_start = time.perf_counter()
+                pipeline_status.write(_t("status_extracting"))
                 try:
                     def _ext_cb(msg: str) -> None:
-                        st.write(msg)
+                        pipeline_status.write(msg)
 
                     extraction_result = extract_citizen_profile(
                         audio_bytes=audio_bytes if audio_bytes else None,
@@ -858,64 +938,119 @@ def _render_voice_card(force_fresh: bool) -> None:
                     st.session_state["_understood_profile"] = extracted
                     st.session_state["_last_intake_hash"] = new_hash
 
-                    extraction_status.update(
-                        label=_t("status_complete"),
-                        state="complete",
-                        expanded=False,
-                    )
+                    stage1_elapsed = time.perf_counter() - stage1_start
+                    size_info = ""
+                    if audio_bytes:
+                        size_kb = len(audio_bytes) / 1024
+                        size_info = f" (WAV: {size_kb:.0f} KB)"
+                    pipeline_status.write(f"✓ Profile extracted in {stage1_elapsed:.1f}s{size_info}")
+
                 except Exception as exc:
                     st.session_state["rag_error"] = str(exc)
-                    extraction_status.update(
+                    pipeline_status.update(
                         label=_t("status_failed"),
                         state="error",
                         expanded=True,
                     )
                     return
-        else:
-            extracted = st.session_state.get("_understood_profile")
+            else:
+                extracted = st.session_state.get("_understood_profile")
 
-        if extracted is None:
-            return
+            if extracted is None:
+                pipeline_status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+                return
 
-        # Populate the detailed form from extracted profile — reset unspecified fields
-        # so Priya Dharshini's defaults NEVER bleed into another citizen's evaluation.
-        st.session_state["citizen_name"] = extracted.full_name or ""
-        st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
-        # Map extracted district into the dropdown
-        extracted_district = extracted.district or ""
-        if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
-            st.session_state["citizen_district"] = extracted_district
-            st.session_state["district_other_text"] = ""
-        elif extracted_district:
-            # Non-empty but not in canonical list → park in Other text
-            st.session_state["citizen_district"] = "Other"
-            st.session_state["district_other_text"] = extracted_district
-        else:
-            st.session_state["citizen_district"] = "Not Specified"
-            st.session_state["district_other_text"] = ""
+            # Populate the detailed form from extracted profile — reset unspecified fields
+            # so Priya Dharshini's defaults NEVER bleed into another citizen's evaluation.
+            st.session_state["citizen_name"] = extracted.full_name or ""
+            st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
+            # Map extracted district into the dropdown
+            extracted_district = extracted.district or ""
+            if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
+                st.session_state["citizen_district"] = extracted_district
+                st.session_state["district_other_text"] = ""
+            elif extracted_district:
+                # Non-empty but not in canonical list → park in Other text
+                st.session_state["citizen_district"] = "Other"
+                st.session_state["district_other_text"] = extracted_district
+            else:
+                st.session_state["citizen_district"] = "Not Specified"
+                st.session_state["district_other_text"] = ""
 
-        st.session_state["citizen_occupation"] = extracted.occupation or ""
-        # Always use yearly income from extraction (already annualised by the model)
-        annual_income = extracted.annual_income if extracted.annual_income is not None else 0
-        st.session_state["citizen_income"] = annual_income
-        st.session_state["citizen_income_monthly"] = 0
-        st.session_state["income_mode"] = "yearly"
+            st.session_state["citizen_occupation"] = extracted.occupation or ""
+            # Always use yearly income from extraction (already annualised by the model)
+            annual_income = extracted.annual_income if extracted.annual_income is not None else 0
+            st.session_state["citizen_income"] = annual_income
+            st.session_state["citizen_income_monthly"] = 0
+            st.session_state["income_mode"] = "yearly"
 
-        # Use citizen_query from extraction; fall back to the typed text
-        query_from_extraction = (extracted.citizen_query or "").strip()
-        query_text = query_from_extraction or raw_text
+            # Use citizen_query from extraction; fall back to the typed text
+            query_from_extraction = (extracted.citizen_query or "").strip()
+            query_text = query_from_extraction or raw_text
 
-        # Build the profile dict — use "Not specified" strings for unspecified fields
-        profile = {
-            "name": extracted.full_name or "Not specified",
-            "age": extracted.age if extracted.age is not None else "Not specified",
-            "district": _resolve_district() or "Not specified",
-            "occupation": extracted.occupation or "Not specified",
-            "annual_family_income": annual_income if annual_income else "Not specified",
-        }
+            # Build the profile dict — use "Not specified" strings for unspecified fields
+            profile = {
+                "name": extracted.full_name or "Not specified",
+                "age": extracted.age if extracted.age is not None else "Not specified",
+                "district": _resolve_district() or "Not specified",
+                "occupation": extracted.occupation or "Not specified",
+                "annual_family_income": annual_income if annual_income else "Not specified",
+            }
 
-        # Proceed immediately to evaluation (one-click flow)
-        _run_evaluation(profile, query_text, force_fresh)
+            # Stage 2: RAG evaluation
+            stage2_start = time.perf_counter()
+            pipeline_status.write("Verifying scheme rules & policy letters...")
+            cache_key = _make_cache_key(profile, query_text)
+            eval_cache: dict[str, Any] = st.session_state["eval_cache"]
+
+            if not force_fresh and cache_key in eval_cache:
+                st.session_state["rag_result"] = eval_cache[cache_key]
+                st.session_state["rag_profile"] = profile
+                st.session_state["rag_error"] = None
+                st.session_state["eval_counter"] += 1
+                st.session_state["_cache_hit"] = True
+                stage2_elapsed = time.perf_counter() - stage2_start
+                pipeline_status.write(f"✓ Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)")
+            else:
+                try:
+                    def _eval_cb(msg: str) -> None:
+                        pipeline_status.write(msg)
+
+                    result = evaluate_citizen(
+                        profile,
+                        query_text,
+                        status_callback=_eval_cb,
+                    )
+                    stage2_elapsed = time.perf_counter() - stage2_start
+                    pipeline_status.write(f"✓ Scheme rules & letters verified in {stage2_elapsed:.1f}s")
+
+                    st.session_state["rag_result"] = result
+                    st.session_state["rag_profile"] = profile
+                    st.session_state["rag_error"] = None
+                    st.session_state["eval_counter"] += 1
+                    st.session_state["_cache_hit"] = False
+                    eval_cache[cache_key] = result
+
+                except Exception as exc:
+                    st.session_state["rag_result"] = None
+                    st.session_state["rag_error"] = str(exc)
+                    pipeline_status.update(
+                        label=_t("status_failed"),
+                        state="error",
+                        expanded=True,
+                    )
+                    return
+
+            total_elapsed = time.perf_counter() - pipeline_start
+            pipeline_status.update(
+                label=f"✓ {_t('status_complete')} ({total_elapsed:.1f}s total)",
+                state="complete",
+                expanded=False,
+            )
 
     # Show the Understood Details strip if extraction has run
     understood = st.session_state.get("_understood_profile")
@@ -1043,10 +1178,7 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
 def main() -> None:
     _init_session_state()
 
-    _render_lang_switcher()
-
-    st.title(_t("page_title"))
-    st.caption(_t("page_subtitle"))
+    _render_header_with_lang()
 
     _render_sidebar()
 
