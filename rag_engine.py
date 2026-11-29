@@ -88,7 +88,7 @@ CRITICAL GROUNDING RULES:
 STRUCTURING_SYSTEM_INSTRUCTION = """You are a strict civic scheme eligibility and citizen documentation formatter.
 
 CRITICAL RULES:
-1. Base every field ONLY on the provided Grounded Retrieval Findings and Retrieved PDF Snippets. NEVER add outside knowledge.
+1. Base every field ONLY on the provided Grounded Retrieval Findings, Retrieved PDF Snippets, and any VERIFIED CITIZEN PROOF EVIDENCE (when provided). NEVER add outside knowledge.
 2. If the findings indicate `NOT_IN_DOCUMENT` or no matching scheme/rule was found in the PDFs:
    - Set verdict to "NOT_IN_DOCUMENT".
    - Set matched_scheme to "None / Out of Scope".
@@ -100,10 +100,11 @@ CRITICAL RULES:
    - Populate required_documents with the exact documents mentioned in the guideline PDF (never leave empty if documents are stated in the findings).
    - Set abstention_note to "".
    - Set document_type to "APPLICATION_LETTER" if ELIGIBLE or NEEDS_VERIFICATION, or "GRIEVANCE_OR_CLARIFICATION" if INELIGIBLE.
-   - Draft concise, formal, ready-to-file letters (3-4 formal sentences each) in BOTH English and natural formal Tamil addressed to the exact implementing authority named in the findings, incorporating the citizen's profile details.
-4. In rule_checks, list each rule verified against the citizen profile/query ending with [PASS], [FAIL], or [NEEDS_VERIFICATION].
+   - Draft concise, formal, ready-to-file letters (3-4 formal sentences each) in BOTH English and natural formal Tamil addressed to the exact implementing authority named in the findings, incorporating the citizen's profile details and any verified supporting proof evidence.
+4. In rule_checks, list each rule verified against the citizen profile/query (and any verified citizen proof evidence) ending with [PASS], [FAIL], or [NEEDS_VERIFICATION].
 5. Verdict Calibration:
    - Return verdict="ELIGIBLE" whenever the citizen meets all stated core eligibility rules in the retrieved documents (age, income, sector/trade, loan cap, residency, technical requirements like DCR) and has NO disqualifier.
+   - When VERIFIED CITIZEN PROOF EVIDENCE is provided, re-evaluate pending [NEEDS_VERIFICATION] criteria against the extracted proof facts: flip confirmed rules to [PASS], flip contradicting rules (e.g., Commercial tariff EB bill for a residential scheme) to [FAIL], and update the overall verdict (`ELIGIBLE` / `INELIGIBLE` / `NEEDS_VERIFICATION`) accordingly.
    - Routine administrative/bank-level confirmations not explicitly mentioned by the citizen (such as non-defaulter status, no prior subsidy availed, BIS/IEC certificates, or physical document inspection) should be listed in required_documents or noted as [NEEDS_VERIFICATION] items inside rule_checks—do NOT downgrade the overall verdict from ELIGIBLE to NEEDS_VERIFICATION because of routine post-application checks.
    - Reserve verdict="NEEDS_VERIFICATION" ONLY when a core quantitative or mandatory eligibility requirement (like age, family income, project cost, or trade) is missing or contradictory in the user's input and cannot be evaluated.
 6. Write `summary_ta`, `letter_subject_ta`, and `letter_body_ta` strictly in pure Tamil script (தமிழ்) and standard English/numerals with standard ASCII punctuation only — NEVER output Bengali, Hindi, Devanagari characters (e.g., always write 'கர்' instead of 'ঘর'), or CJK punctuation like '，'. Ensure accurate Tamil spelling for proper nouns and Tamil Nadu district names (e.g., கோயம்புத்தூர், மதுரை, ஈரோடு, சேலம், சென்னை).
@@ -173,6 +174,28 @@ class ExtractedCitizenProfile(BaseModel):
     )
 
 
+class DocumentFinding(BaseModel):
+    filename: str = Field(description="Original filename of the uploaded proof file.")
+    document_type: str = Field(
+        description='Detected document type, e.g., "TANGEDCO Electricity Bill", "Property Tax Receipt", "Income Certificate", or "Unreadable / Unrelated Document".'
+    )
+    verified_facts: list[str] = Field(
+        description="Concrete eligibility-relevant facts extracted from the document (with all sensitive government ID numbers omitted/redacted)."
+    )
+    rule_impact: str = Field(
+        description="Concise summary of which pending eligibility criteria this document confirms or contradicts."
+    )
+    confidence: Literal["high", "medium", "low"] = Field(
+        description="Confidence in reading and interpreting the uploaded document."
+    )
+
+
+class DocumentAnalysisResult(BaseModel):
+    findings: list[DocumentFinding] = Field(
+        description="One finding entry per uploaded file in the same order."
+    )
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
@@ -214,7 +237,10 @@ def _get_thinking_config(model_name: str) -> types.ThinkingConfig:
 def _notify(status_callback: Callable[[str], None] | None, message: str) -> None:
     """Invoke status_callback safely when provided."""
     if status_callback is not None:
-        status_callback(message)
+        try:
+            status_callback(message)
+        except Exception:
+            pass
 
 
 def _is_failover_error(exc: Exception) -> bool:
@@ -408,6 +434,7 @@ def _build_structuring_prompt(
     user_query: str,
     grounded_text: str,
     citations: list[dict[str, Any]],
+    verified_documents: list[dict] | None = None,
 ) -> str:
     """Build Step 2 prompt for strict JSON structuring."""
     profile_json = json.dumps(profile, ensure_ascii=False, indent=2)
@@ -415,6 +442,21 @@ def _build_structuring_prompt(
         f"- [{c.get('file_name')}, page={c.get('page_number')}]: {c.get('snippet')}"
         for c in citations
     ) or "(No PDF chunks retrieved)"
+
+    proof_block = ""
+    if verified_documents:
+        proof_json = json.dumps(verified_documents, ensure_ascii=False, indent=2)
+        proof_block = (
+            "\nVERIFIED CITIZEN PROOF EVIDENCE (in-memory analysis of uploaded citizen documents):\n"
+            f"{proof_json}\n\n"
+            "PROOF RE-EVALUATION INSTRUCTIONS:\n"
+            "- Re-evaluate every pending [NEEDS_VERIFICATION] / [CHECK] rule against the VERIFIED CITIZEN PROOF EVIDENCE above.\n"
+            "- Flip rules directly confirmed by the proof evidence to [PASS] (mentioning the confirmed fact, never sensitive ID numbers).\n"
+            "- Flip rules directly contradicted by the proof evidence (e.g., Commercial EB bill for a residential-only scheme, income above cap) to [FAIL].\n"
+            "- Update the overall verdict (`ELIGIBLE` / `INELIGIBLE` / `NEEDS_VERIFICATION`) accordingly.\n"
+            "- Reflect the verified supporting document evidence in both the English and Tamil explanations and drafted letters.\n"
+        )
+
     return (
         "Convert the following Grounded Retrieval Findings into the exact EligibilityAssessment JSON. "
         "Keep both English and Tamil letters concise (3-4 formal sentences each) while preserving "
@@ -423,7 +465,141 @@ def _build_structuring_prompt(
         f"Citizen Query:\n{user_query}\n\n"
         f"Grounded Retrieval Findings:\n{grounded_text}\n\n"
         f"Retrieved PDF Snippets:\n{snippets_text}\n"
+        f"{proof_block}"
     )
+
+
+_AADHAAR_DIGITS_RE = re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b")
+_PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
+
+_DOC_ANALYSIS_SYSTEM_INSTRUCTION = """You are a strict civic document verification analyst.
+
+CRITICAL PRIVACY & GROUNDING GUARDRAILS:
+1. Inspect each uploaded proof document purely for scheme eligibility verification.
+2. NEVER output, echo, or transcribe sensitive government ID numbers (such as Aadhaar 12-digit numbers, PAN numbers, Voter ID, passport numbers, or bank account numbers). Redact/omit any ID numbers if visible on a scan.
+3. Extract ONLY eligibility-relevant attributes: applicant/consumer name, address/district, tariff/connection category (e.g., Domestic LT-IA vs Commercial), stated income amount, trade/occupation, property/tax status, and certificate validity/issue date.
+4. For unreadable, blank, or unrelated documents, set document_type to "Unreadable / Unrelated Document", confidence to "low", and explain clearly in rule_impact.
+5. Return strictly one finding per uploaded file in the exact order provided, preserving the exact original filename."""
+
+
+def _redact_sensitive_ids(text: str) -> str:
+    """Strip any accidentally echoed 12-digit Aadhaar or PAN patterns."""
+    if not text:
+        return text
+    cleaned = _AADHAAR_DIGITS_RE.sub("[REDACTED_ID]", text)
+    cleaned = _PAN_RE.sub("[REDACTED_ID]", cleaned)
+    return cleaned
+
+
+def analyze_citizen_documents(
+    files: list[tuple[str, bytes, str]],
+    scheme_name: str,
+    pending_rules: list[str],
+    status_callback: Callable[[str], None] | None = None,
+) -> list[dict]:
+    """Analyze citizen proof files strictly in memory using Gemini multimodal Parts.
+
+    Args:
+        files: List of ``(filename, file_bytes, mime_type)`` tuples.
+        scheme_name: Matched scheme name being verified.
+        pending_rules: List of pending rule strings requiring proof verification.
+        status_callback: Optional callable invoked with progress status strings.
+
+    Returns:
+        List of finding dicts (one per file) with ``filename``, ``document_type``,
+        ``verified_facts``, ``rule_impact``, and ``confidence``.
+    """
+    if not files:
+        return []
+
+    rules_block = "\n".join(f"- {r}" for r in pending_rules) if pending_rules else "- General eligibility proof verification"
+    contents: list[Any] = [
+        (
+            f"Matched Scheme: {scheme_name or 'Government Scheme'}\n\n"
+            f"Pending Rules to Verify:\n{rules_block}\n\n"
+            f"Analyze the {len(files)} attached citizen proof file(s) below and return one JSON finding per file."
+        )
+    ]
+    for idx, (filename, file_bytes, mime_type) in enumerate(files, start=1):
+        contents.append(f"File {idx} filename: {filename} (mime_type: {mime_type})")
+        contents.append(types.Part.from_bytes(data=file_bytes, mime_type=mime_type))
+
+    client = get_client()
+    schema = DocumentAnalysisResult.model_json_schema()
+    raw_json = ""
+    last_failover_exc: Exception | None = None
+
+    for model_name in FALLBACK_MODELS:
+        try:
+            _notify(
+                status_callback,
+                f"Analyzing {len(files)} supporting proof document(s) ({model_name})...",
+            )
+            doc_config = types.GenerateContentConfig(
+                system_instruction=_DOC_ANALYSIS_SYSTEM_INSTRUCTION,
+                max_output_tokens=1400,
+                temperature=0.0,
+                thinking_config=_get_thinking_config(model_name),
+                response_mime_type="application/json",
+                response_json_schema=schema,
+            )
+            resp = _call_with_network_retry(
+                client.models.generate_content,
+                model=model_name,
+                contents=contents,
+                config=doc_config,
+                status_callback=status_callback,
+            )
+            raw_json = getattr(resp, "text", None) or ""
+            if not raw_json.strip():
+                raise RuntimeError(f"Document analysis returned empty JSON on {model_name}.")
+            break
+        except Exception as exc:
+            if _is_failover_error(exc):
+                last_failover_exc = exc
+                _notify(
+                    status_callback,
+                    f"Model {model_name} rate-limited/unavailable; failing over to next model...",
+                )
+                print(
+                    f"[rag_engine] Rate/availability error on '{model_name}', failing over to next model...",
+                    flush=True,
+                )
+                continue
+            raise
+    else:
+        raise RuntimeError(
+            f"All fallback models failed due to 429/503: {FALLBACK_MODELS}"
+        ) from last_failover_exc
+
+    parsed = DocumentAnalysisResult.model_validate_json(raw_json)
+    findings: list[dict] = []
+    for idx, item in enumerate(parsed.findings):
+        orig_name = files[idx][0] if idx < len(files) else item.filename
+        findings.append(
+            {
+                "filename": orig_name or item.filename,
+                "document_type": _redact_sensitive_ids(item.document_type),
+                "verified_facts": [_redact_sensitive_ids(f) for f in item.verified_facts],
+                "rule_impact": _redact_sensitive_ids(item.rule_impact),
+                "confidence": item.confidence,
+            }
+        )
+
+    # Ensure strictly one dict per input file even if model returned fewer items
+    while len(findings) < len(files):
+        missing_name = files[len(findings)][0]
+        findings.append(
+            {
+                "filename": missing_name,
+                "document_type": "Unreadable / Unrelated Document",
+                "verified_facts": [],
+                "rule_impact": "No eligibility-relevant facts could be extracted from this file.",
+                "confidence": "low",
+            }
+        )
+
+    return findings[: len(files)]
 
 
 # ── Main Evaluation Entrypoint ───────────────────────────────────────────────
@@ -433,6 +609,8 @@ def evaluate_citizen(
     profile: dict,
     user_query: str,
     status_callback: Callable[[str], None] | None = None,
+    verified_documents: list[dict] | None = None,
+    on_stage_update: Callable[[str], None] | None = None,
 ) -> dict:
     """Evaluate citizen eligibility via a 2-step grounded retrieval + JSON structuring pipeline.
 
@@ -440,12 +618,16 @@ def evaluate_citizen(
         profile: Citizen profile dictionary.
         user_query: Citizen eligibility question in English or Tamil.
         status_callback: Optional callable invoked with progress status strings.
+        verified_documents: Optional list of verified proof dicts from ``analyze_citizen_documents()``.
+        on_stage_update: Optional callable invoked before Stage 1 and Stage 2.
 
     Returns:
         {
             "assessment": <EligibilityAssessment dict>,
             "citations": <list of citation dicts>,
             "model_used": <model name string>,
+            "stage1_seconds": <float>,
+            "stage2_seconds": <float>,
         }
     """
     store_name = load_store_name()
@@ -455,6 +637,8 @@ def evaluate_citizen(
     raw_json = ""
     citations: list[dict[str, Any]] = []
     model_used = ""
+    stage1_seconds = 0.0
+    stage2_seconds = 0.0
     last_failover_exc: Exception | None = None
 
     for model_name in FALLBACK_MODELS:
@@ -462,10 +646,12 @@ def evaluate_citizen(
             thinking_config = _get_thinking_config(model_name)
 
             # Step 1: Grounded Retrieval (File Search tool ONLY, no JSON schema)
+            _notify(on_stage_update, "Searching official scheme PDFs...")
             _notify(
                 status_callback,
                 f"Stage 1: Searching scheme PDFs ({model_name})...",
             )
+            s1_start = time.perf_counter()
             retrieval_config = types.GenerateContentConfig(
                 system_instruction=RETRIEVAL_SYSTEM_INSTRUCTION,
                 max_output_tokens=600,
@@ -485,6 +671,7 @@ def evaluate_citizen(
                 config=retrieval_config,
                 status_callback=status_callback,
             )
+            stage1_seconds = round(time.perf_counter() - s1_start, 2)
             grounded_text = getattr(retrieval_resp, "text", None) or ""
             if not grounded_text.strip():
                 raise RuntimeError(f"Step 1 retrieval returned empty text on {model_name}.")
@@ -493,9 +680,14 @@ def evaluate_citizen(
 
             # Step 2: Strict JSON Structuring (JSON schema ONLY, no File Search tool)
             _notify(
+                on_stage_update,
+                "Verifying eligibility rules & drafting bilingual letters...",
+            )
+            _notify(
                 status_callback,
                 f"Stage 2: Auditing rules & drafting bilingual letters ({model_name})...",
             )
+            s2_start = time.perf_counter()
             structuring_config = types.GenerateContentConfig(
                 system_instruction=STRUCTURING_SYSTEM_INSTRUCTION,
                 max_output_tokens=1600,
@@ -507,11 +699,16 @@ def evaluate_citizen(
                 client.models.generate_content,
                 model=model_name,
                 contents=_build_structuring_prompt(
-                    profile, user_query, grounded_text, citations
+                    profile,
+                    user_query,
+                    grounded_text,
+                    citations,
+                    verified_documents=verified_documents,
                 ),
                 config=structuring_config,
                 status_callback=status_callback,
             )
+            stage2_seconds = round(time.perf_counter() - s2_start, 2)
             raw_json = getattr(structuring_resp, "text", None) or ""
             if not raw_json.strip():
                 raise RuntimeError(f"Step 2 structuring returned empty JSON on {model_name}.")
@@ -567,6 +764,8 @@ def evaluate_citizen(
         "assessment": parsed_model.model_dump(),
         "citations": citations,
         "model_used": model_used,
+        "stage1_seconds": stage1_seconds,
+        "stage2_seconds": stage2_seconds,
     }
 
 

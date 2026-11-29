@@ -44,7 +44,13 @@ from ingest import (
     poll_until_done,
     save_config,
 )
-from rag_engine import FALLBACK_MODELS, evaluate_citizen, extract_citizen_profile, get_client
+from rag_engine import (
+    FALLBACK_MODELS,
+    analyze_citizen_documents,
+    evaluate_citizen,
+    extract_citizen_profile,
+    get_client,
+)
 
 st.set_page_config(
     page_title="CivicRAG — Bilingual Scheme & Document Engine",
@@ -174,6 +180,26 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_verifying": "Verifying scheme rules & policy letters...",
         "status_complete": "Analysis complete",
         "status_failed": "Analysis failed",
+        "toast_analyzing": "Analyzing your request...",
+        "stage_searching_pdfs": "1/2 Searching indexed scheme PDFs...",
+        "stage_verifying_rules": "2/2 Verifying rules & drafting letters...",
+        "stage_analyzing_proofs": "Analyzing uploaded proof documents...",
+        # Supporting proof verification
+        "proof_uploader_heading": "Upload Supporting Proof Documents",
+        "proof_uploader_expander": "Attach Supporting Proof Documents (Optional)",
+        "proof_privacy_caption": (
+            "Files are analyzed strictly in memory for this session only and are never stored. "
+            "Please mask or avoid uploading sensitive ID numbers like Aadhaar."
+        ),
+        "proof_uploader_label": "Select proof files (PDF, PNG, JPG, JPEG, WEBP — max 10 MB each)",
+        "btn_verify_docs": "Verify Uploaded Documents",
+        "proof_findings_heading": "Verified Document Findings",
+        "btn_clear_proofs": "Clear Proofs",
+        "proof_confidence_label": "Confidence",
+        "proof_impact_label": "Eligibility Impact",
+        "proof_no_files_warn": "Please upload at least one supporting document first.",
+        "proof_verified_toast": "Supporting documents verified and eligibility updated.",
+        "proof_cleared_toast": "Uploaded proof findings cleared.",
         # Voice-out (TTS)
         "btn_listen_ta": "தமிழில் ஒலிவடிவில் கேளுங்கள்",
         "btn_listen_en": "Listen in English",
@@ -305,6 +331,26 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "status_verifying": "திட்ட விதிகள் & விண்ணப்பக் கடிதங்கள் சரிபார்க்கிறது...",
         "status_complete": "பகுப்பாய்வு முடிந்தது",
         "status_failed": "பகுப்பாய்வு தோல்வி",
+        "toast_analyzing": "உங்கள் கோரிக்கையைப் பகுப்பாய்வு செய்கிறது...",
+        "stage_searching_pdfs": "1/2 பதிவான திட்ட PDF-களில் தேடுகிறது...",
+        "stage_verifying_rules": "2/2 விதிகள் & கடிதங்களைச் சரிபார்க்கிறது...",
+        "stage_analyzing_proofs": "பதிவேற்றிய ஆதார ஆவணங்களைப் பகுப்பாய்வு செய்கிறது...",
+        # Supporting proof verification
+        "proof_uploader_heading": "ஆதார ஆவணங்களைப் பதிவேற்றவும்",
+        "proof_uploader_expander": "ஆதார ஆவணங்களை இணைக்கவும் (விருப்பம்)",
+        "proof_privacy_caption": (
+            "கோப்புகள் இந்த அமர்வில் நினைவகத்தில் மட்டுமே பகுப்பாய்வு செய்யப்படும்; எங்கும் சேமிக்கப்படாது. "
+            "ஆதார் போன்ற முக்கிய அடையாள எண்களை மறைத்து பதிவேற்றவும்."
+        ),
+        "proof_uploader_label": "ஆதாரக் கோப்புகளைத் தேர்ந்தெடுக்கவும் (PDF, PNG, JPG, JPEG, WEBP — அதிகபட்சம் 10 MB)",
+        "btn_verify_docs": "பதிவேற்றிய ஆவணங்களைச் சரிபார்",
+        "proof_findings_heading": "சரிபார்க்கப்பட்ட ஆவண விவரங்கள்",
+        "btn_clear_proofs": "ஆவணங்களை அழி",
+        "proof_confidence_label": "நம்பகத்தன்மை",
+        "proof_impact_label": "தகுதி தாக்கம்",
+        "proof_no_files_warn": "முதலில் குறைந்தபட்சம் ஒரு ஆதார ஆவணத்தையாவது பதிவேற்றவும்.",
+        "proof_verified_toast": "ஆதார ஆவணங்கள் சரிபார்க்கப்பட்டு தகுதி புதுப்பிக்கப்பட்டது.",
+        "proof_cleared_toast": "சரிபார்க்கப்பட்ட ஆவண விவரங்கள் அழிக்கப்பட்டன.",
         # Voice-out (TTS) — explicitly unambiguous from asking
         "btn_listen_ta": "தமிழில் ஒலிவடிவில் கேளுங்கள்",
         "btn_listen_en": "Listen in English",
@@ -833,6 +879,9 @@ def _init_session_state() -> None:
         "district_other_text": "",
         # Cache-hit flag
         "_cache_hit": False,
+        # Supporting proof verification state
+        "verified_documents": [],
+        "proof_widget_version": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -985,9 +1034,18 @@ def _clear_previous_result() -> None:
     st.session_state["_tts_active_lang"] = None
 
 
+def _clear_verified_documents() -> None:
+    """Wipe verified citizen proof findings and rotate the uploader widget key."""
+    st.session_state["verified_documents"] = []
+    st.session_state["proof_widget_version"] = (
+        int(st.session_state.get("proof_widget_version", 0)) + 1
+    )
+
+
 def _reset_citizen() -> None:
-    """Full reset back to Home State: wipe form, verdict, and understood strip."""
+    """Full reset back to Home State: wipe form, verdict, proofs, and understood strip."""
     _clear_previous_result()
+    _clear_verified_documents()
     _clear_profile_fields()
     st.session_state["citizen_query"] = ""
     st.session_state["expand_details"] = False
@@ -1001,6 +1059,7 @@ def _reset_citizen() -> None:
 def _apply_preset(preset: dict[str, Any]) -> None:
     """Populate profile fields from a sidebar demo preset and queue evaluation."""
     _clear_previous_result()
+    _clear_verified_documents()
     preset_district = preset["district"]
     if preset_district in _DISTRICT_OPTIONS:
         sel_district = preset_district
@@ -1027,10 +1086,18 @@ def _apply_preset(preset: dict[str, Any]) -> None:
     st.session_state["_pending_preset_run"] = True
 
 
-def _make_cache_key(profile: dict[str, Any], user_query: str) -> str:
-    """Build a stable, normalized cache key from (profile, query)."""
+def _make_cache_key(
+    profile: dict[str, Any],
+    user_query: str,
+    verified_documents: list[dict] | None = None,
+) -> str:
+    """Build a stable, normalized cache key from (profile, query, verified_documents)."""
     return json.dumps(
-        {"profile": profile, "query": user_query},
+        {
+            "profile": profile,
+            "query": user_query,
+            "verified_documents": verified_documents or [],
+        },
         sort_keys=True,
         ensure_ascii=False,
     )
@@ -1307,53 +1374,193 @@ def _ingest_pdf_files(pdf_files: list[Any], *, show_inline_success: bool = False
     return ingested
 
 
-def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool) -> None:
-    """Check cache, then call evaluate_citizen inside st.status with latency timing."""
-    cache_key = _make_cache_key(profile, query_text)
+_EXT_MIME_MAP: dict[str, str] = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+}
+
+
+def _resolve_proof_mime(uploaded_file: Any) -> str:
+    """Resolve a clean MIME type for an uploaded proof file."""
+    raw_type = (getattr(uploaded_file, "type", None) or "").strip().lower()
+    if raw_type in _EXT_MIME_MAP.values():
+        return raw_type
+    ext = Path(getattr(uploaded_file, "name", "") or "").suffix.lower()
+    return _EXT_MIME_MAP.get(ext, "application/octet-stream")
+
+
+def _prepare_live_status_surface(body_slot: Any, status_slot: Any) -> Any:
+    """Clear stale body placeholder, fire analyzing toast, and return top status container."""
+    if body_slot is not None:
+        body_slot.empty()
+    st.toast(_t("toast_analyzing"), icon=":material/search:")
+    if status_slot is not None:
+        return status_slot.container()
+    return st.container()
+
+
+def _make_stage_updater(status_box: Any):
+    """Return an on_stage_update callback that updates the live st.status header and log."""
+    def _on_stage(stage_msg: str) -> None:
+        low = stage_msg.lower()
+        if "searching" in low or "stage 1" in low:
+            label = _t("stage_searching_pdfs")
+        elif "verifying" in low or "drafting" in low or "stage 2" in low:
+            label = _t("stage_verifying_rules")
+        else:
+            label = stage_msg
+        status_box.update(label=label, state="running", expanded=True)
+        status_box.write(label)
+
+    return _on_stage
+
+
+def _run_evaluation(
+    profile: dict[str, Any],
+    query_text: str,
+    force_fresh: bool,
+    *,
+    verified_documents: list[dict] | None = None,
+    body_slot: Any = None,
+    status_slot: Any = None,
+) -> bool:
+    """Check cache, then call evaluate_citizen inside a single top-of-page st.status."""
+    cache_key = _make_cache_key(profile, query_text, verified_documents)
     cache: dict[str, Any] = st.session_state["eval_cache"]
 
     if not force_fresh and cache_key in cache:
+        if body_slot is not None:
+            body_slot.empty()
         st.session_state["rag_result"] = cache[cache_key]
         st.session_state["rag_profile"] = profile
         st.session_state["rag_error"] = None
         st.session_state["eval_counter"] += 1
         st.session_state["_cache_hit"] = True
-        return
+        return True
 
-    with st.status(_t("status_running"), expanded=True) as status:
-        try:
+    surface = _prepare_live_status_surface(body_slot, status_slot)
+    with surface:
+        with st.status(_t("status_running"), expanded=True) as status:
+            try:
+                pipeline_start = time.perf_counter()
+
+                def _status_callback(msg: str) -> None:
+                    if not msg.startswith("Stage "):
+                        st.caption(msg)
+
+                result = evaluate_citizen(
+                    profile,
+                    query_text,
+                    status_callback=_status_callback,
+                    verified_documents=verified_documents,
+                    on_stage_update=_make_stage_updater(status),
+                )
+                pipeline_elapsed = time.perf_counter() - pipeline_start
+
+                st.session_state["rag_result"] = result
+                st.session_state["rag_profile"] = profile
+                st.session_state["rag_error"] = None
+                st.session_state["eval_counter"] += 1
+                st.session_state["_cache_hit"] = False
+                cache[cache_key] = result
+
+                status.update(
+                    label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
+                    state="complete",
+                    expanded=False,
+                )
+                return True
+            except Exception as exc:
+                st.session_state["rag_result"] = None
+                st.session_state["rag_error"] = str(exc)
+                status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+                return False
+
+
+def _run_proof_verification(
+    proof_files: list[Any],
+    assessment: dict[str, Any],
+    *,
+    body_slot: Any = None,
+    status_slot: Any = None,
+) -> bool:
+    """Analyze uploaded citizen proof files in memory and re-run evaluation."""
+    file_tuples = [
+        (Path(f.name).name, f.getvalue(), _resolve_proof_mime(f))
+        for f in proof_files
+    ]
+    rule_checks = list(assessment.get("rule_checks") or [])
+    pending_rules = [
+        rc
+        for rc in rule_checks
+        if any(tag in rc.upper() for tag in ("[NEEDS_VERIFICATION]", "[CHECK]", "[VERIFY]"))
+    ] or rule_checks
+    scheme_name = str(assessment.get("matched_scheme") or "Government Scheme")
+    query_text = st.session_state.get("citizen_query", "").strip()
+    profile = _build_profile_payload()
+
+    surface = _prepare_live_status_surface(body_slot, status_slot)
+    with surface:
+        with st.status(_t("stage_analyzing_proofs"), expanded=True) as status:
             pipeline_start = time.perf_counter()
+            try:
+                status.write(_t("stage_analyzing_proofs"))
 
-            def _status_callback(msg: str) -> None:
-                st.write(msg)
+                def _detail_cb(msg: str) -> None:
+                    if not msg.startswith("Stage "):
+                        st.caption(msg)
 
-            result = evaluate_citizen(
-                profile,
-                query_text,
-                status_callback=_status_callback,
-            )
-            pipeline_elapsed = time.perf_counter() - pipeline_start
+                findings = analyze_citizen_documents(
+                    file_tuples,
+                    scheme_name=scheme_name,
+                    pending_rules=pending_rules,
+                    status_callback=_detail_cb,
+                )
+                st.session_state["verified_documents"] = findings
+                st.session_state["proof_widget_version"] = (
+                    int(st.session_state.get("proof_widget_version", 0)) + 1
+                )
 
-            st.session_state["rag_result"] = result
-            st.session_state["rag_profile"] = profile
-            st.session_state["rag_error"] = None
-            st.session_state["eval_counter"] += 1
-            st.session_state["_cache_hit"] = False
-            cache[cache_key] = result
+                result = evaluate_citizen(
+                    profile,
+                    query_text,
+                    status_callback=_detail_cb,
+                    verified_documents=findings,
+                    on_stage_update=_make_stage_updater(status),
+                )
+                pipeline_elapsed = time.perf_counter() - pipeline_start
 
-            status.update(
-                label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
-                state="complete",
-                expanded=False,
-            )
-        except Exception as exc:
-            st.session_state["rag_result"] = None
-            st.session_state["rag_error"] = str(exc)
-            status.update(
-                label=_t("status_failed"),
-                state="error",
-                expanded=True,
-            )
+                cache_key = _make_cache_key(profile, query_text, findings)
+                st.session_state["eval_cache"][cache_key] = result
+                st.session_state["rag_result"] = result
+                st.session_state["rag_profile"] = profile
+                st.session_state["rag_error"] = None
+                st.session_state["eval_counter"] += 1
+                st.session_state["_cache_hit"] = False
+                st.session_state["_pending_toast"] = _t("proof_verified_toast")
+
+                status.update(
+                    label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
+                    state="complete",
+                    expanded=False,
+                )
+                return True
+            except Exception as exc:
+                st.session_state["rag_result"] = None
+                st.session_state["rag_error"] = str(exc)
+                status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+                return False
 
 
 def _run_intake_pipeline(
@@ -1362,151 +1569,158 @@ def _run_intake_pipeline(
     raw_text: str,
     audio_mime: str = "audio/wav",
     force_fresh: bool = False,
+    body_slot: Any = None,
+    status_slot: Any = None,
 ) -> bool:
-    """Run unified 2-stage extraction + RAG evaluation inside a single st.status."""
+    """Run unified 2-stage extraction + RAG evaluation inside a single top-level st.status."""
     _clear_previous_result()
+    _clear_verified_documents()
 
     new_hash = _make_intake_hash(audio_bytes, raw_text)
     last_hash = st.session_state.get("_last_intake_hash", "")
 
-    with st.status(_t("status_running"), expanded=True) as pipeline_status:
-        pipeline_start = time.perf_counter()
+    surface = _prepare_live_status_surface(body_slot, status_slot)
+    with surface:
+        with st.status(_t("status_running"), expanded=True) as pipeline_status:
+            pipeline_start = time.perf_counter()
 
-        if new_hash != last_hash:
-            stage1_start = time.perf_counter()
-            pipeline_status.write(_t("status_extracting"))
-            try:
-                def _ext_cb(msg: str) -> None:
-                    pipeline_status.write(msg)
+            if new_hash != last_hash:
+                stage1_start = time.perf_counter()
+                pipeline_status.update(label=_t("status_extracting"), state="running", expanded=True)
+                pipeline_status.write(_t("status_extracting"))
+                try:
+                    def _ext_cb(msg: str) -> None:
+                        pipeline_status.write(msg)
 
-                extraction_result = extract_citizen_profile(
-                    audio_bytes=audio_bytes if audio_bytes else None,
-                    audio_mime=audio_mime,
-                    raw_text=raw_text if raw_text else None,
-                    status_callback=_ext_cb,
-                )
-                extracted = extraction_result["profile"]
-                st.session_state["_understood_profile"] = extracted
-                st.session_state["_last_intake_hash"] = new_hash
+                    extraction_result = extract_citizen_profile(
+                        audio_bytes=audio_bytes if audio_bytes else None,
+                        audio_mime=audio_mime,
+                        raw_text=raw_text if raw_text else None,
+                        status_callback=_ext_cb,
+                    )
+                    extracted = extraction_result["profile"]
+                    st.session_state["_understood_profile"] = extracted
+                    st.session_state["_last_intake_hash"] = new_hash
 
-                stage1_elapsed = time.perf_counter() - stage1_start
-                size_info = ""
-                if audio_bytes:
-                    size_kb = len(audio_bytes) / 1024
-                    size_info = f" (Audio: {size_kb:.0f} KB)"
-                pipeline_status.write(
-                    f":material/check: Profile extracted in {stage1_elapsed:.1f}s{size_info}"
-                )
-            except Exception as exc:
-                st.session_state["rag_error"] = str(exc)
+                    stage1_elapsed = time.perf_counter() - stage1_start
+                    size_info = ""
+                    if audio_bytes:
+                        size_kb = len(audio_bytes) / 1024
+                        size_info = f" (Audio: {size_kb:.0f} KB)"
+                    pipeline_status.write(
+                        f":material/check: Profile extracted in {stage1_elapsed:.1f}s{size_info}"
+                    )
+                except Exception as exc:
+                    st.session_state["rag_error"] = str(exc)
+                    pipeline_status.update(
+                        label=_t("status_failed"),
+                        state="error",
+                        expanded=True,
+                    )
+                    return False
+            else:
+                extracted = st.session_state.get("_understood_profile")
+
+            if extracted is None:
                 pipeline_status.update(
                     label=_t("status_failed"),
                     state="error",
                     expanded=True,
                 )
                 return False
-        else:
-            extracted = st.session_state.get("_understood_profile")
 
-        if extracted is None:
-            pipeline_status.update(
-                label=_t("status_failed"),
-                state="error",
-                expanded=True,
+            # Populate canonical & drawer fields from extracted profile cleanly
+            extracted_district = extracted.district or ""
+            if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
+                sel_district = extracted_district
+                other_text = ""
+            elif extracted_district:
+                sel_district = "Other"
+                other_text = extracted_district
+            else:
+                sel_district = "Not Specified"
+                other_text = ""
+
+            annual_income = extracted.annual_income if extracted.annual_income is not None else 0
+            _save_profile_dict(
+                {
+                    "full_name": extracted.full_name or "",
+                    "age": extracted.age if extracted.age is not None else 0,
+                    "district": sel_district,
+                    "district_other": other_text,
+                    "occupation": extracted.occupation or "",
+                    "income_mode": "yearly",
+                    "income_value": annual_income,
+                }
             )
-            return False
 
-        # Populate canonical & drawer fields from extracted profile cleanly
-        extracted_district = extracted.district or ""
-        if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
-            sel_district = extracted_district
-            other_text = ""
-        elif extracted_district:
-            sel_district = "Other"
-            other_text = extracted_district
-        else:
-            sel_district = "Not Specified"
-            other_text = ""
+            query_from_extraction = (extracted.citizen_query or "").strip()
+            query_text = query_from_extraction or raw_text
+            st.session_state["citizen_query"] = query_text
 
-        annual_income = extracted.annual_income if extracted.annual_income is not None else 0
-        _save_profile_dict(
-            {
-                "full_name": extracted.full_name or "",
-                "age": extracted.age if extracted.age is not None else 0,
-                "district": sel_district,
-                "district_other": other_text,
-                "occupation": extracted.occupation or "",
-                "income_mode": "yearly",
-                "income_value": annual_income,
+            profile = {
+                "name": extracted.full_name or "Not specified",
+                "age": extracted.age if extracted.age is not None else "Not specified",
+                "district": _resolve_district() or "Not specified",
+                "occupation": extracted.occupation or "Not specified",
+                "annual_family_income": annual_income if annual_income else "Not specified",
             }
-        )
 
-        query_from_extraction = (extracted.citizen_query or "").strip()
-        query_text = query_from_extraction or raw_text
-        st.session_state["citizen_query"] = query_text
+            # Stage 2: RAG evaluation
+            stage2_start = time.perf_counter()
+            cache_key = _make_cache_key(profile, query_text)
+            eval_cache: dict[str, Any] = st.session_state["eval_cache"]
 
-        profile = {
-            "name": extracted.full_name or "Not specified",
-            "age": extracted.age if extracted.age is not None else "Not specified",
-            "district": _resolve_district() or "Not specified",
-            "occupation": extracted.occupation or "Not specified",
-            "annual_family_income": annual_income if annual_income else "Not specified",
-        }
-
-        # Stage 2: RAG evaluation
-        stage2_start = time.perf_counter()
-        pipeline_status.write(_t("status_verifying"))
-        cache_key = _make_cache_key(profile, query_text)
-        eval_cache: dict[str, Any] = st.session_state["eval_cache"]
-
-        if not force_fresh and cache_key in eval_cache:
-            st.session_state["rag_result"] = eval_cache[cache_key]
-            st.session_state["rag_profile"] = profile
-            st.session_state["rag_error"] = None
-            st.session_state["eval_counter"] += 1
-            st.session_state["_cache_hit"] = True
-            stage2_elapsed = time.perf_counter() - stage2_start
-            pipeline_status.write(
-                f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)"
-            )
-        else:
-            try:
-                def _eval_cb(msg: str) -> None:
-                    pipeline_status.write(msg)
-
-                result = evaluate_citizen(
-                    profile,
-                    query_text,
-                    status_callback=_eval_cb,
-                )
-                stage2_elapsed = time.perf_counter() - stage2_start
-                pipeline_status.write(
-                    f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s"
-                )
-
-                st.session_state["rag_result"] = result
+            if not force_fresh and cache_key in eval_cache:
+                st.session_state["rag_result"] = eval_cache[cache_key]
                 st.session_state["rag_profile"] = profile
                 st.session_state["rag_error"] = None
                 st.session_state["eval_counter"] += 1
-                st.session_state["_cache_hit"] = False
-                eval_cache[cache_key] = result
-            except Exception as exc:
-                st.session_state["rag_result"] = None
-                st.session_state["rag_error"] = str(exc)
-                pipeline_status.update(
-                    label=_t("status_failed"),
-                    state="error",
-                    expanded=True,
+                st.session_state["_cache_hit"] = True
+                stage2_elapsed = time.perf_counter() - stage2_start
+                pipeline_status.write(
+                    f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)"
                 )
-                return False
+            else:
+                try:
+                    def _eval_cb(msg: str) -> None:
+                        if not msg.startswith("Stage "):
+                            pipeline_status.caption(msg)
 
-        total_elapsed = time.perf_counter() - pipeline_start
-        pipeline_status.update(
-            label=f"{_t('status_complete')} ({total_elapsed:.1f}s total)",
-            state="complete",
-            expanded=False,
-        )
-        return True
+                    result = evaluate_citizen(
+                        profile,
+                        query_text,
+                        status_callback=_eval_cb,
+                        on_stage_update=_make_stage_updater(pipeline_status),
+                    )
+                    stage2_elapsed = time.perf_counter() - stage2_start
+                    pipeline_status.write(
+                        f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s"
+                    )
+
+                    st.session_state["rag_result"] = result
+                    st.session_state["rag_profile"] = profile
+                    st.session_state["rag_error"] = None
+                    st.session_state["eval_counter"] += 1
+                    st.session_state["_cache_hit"] = False
+                    eval_cache[cache_key] = result
+                except Exception as exc:
+                    st.session_state["rag_result"] = None
+                    st.session_state["rag_error"] = str(exc)
+                    pipeline_status.update(
+                        label=_t("status_failed"),
+                        state="error",
+                        expanded=True,
+                    )
+                    return False
+
+            total_elapsed = time.perf_counter() - pipeline_start
+            pipeline_status.update(
+                label=f"{_t('status_complete')} ({total_elapsed:.1f}s total)",
+                state="complete",
+                expanded=False,
+            )
+            return True
 
 
 def _handle_chat_submission(
@@ -1514,6 +1728,8 @@ def _handle_chat_submission(
     *,
     force_fresh: bool = False,
     rerun_on_success: bool = False,
+    body_slot: Any = None,
+    status_slot: Any = None,
 ) -> None:
     """Process any combination of PDFs, audio, and text from st.chat_input."""
     files = list(getattr(submission, "files", None) or [])
@@ -1536,8 +1752,10 @@ def _handle_chat_submission(
             raw_text=raw_text,
             audio_mime=audio_mime,
             force_fresh=force_fresh,
+            body_slot=body_slot,
+            status_slot=status_slot,
         )
-        if ok and (rerun_on_success or ingested_names):
+        if ok or body_slot is not None or rerun_on_success or ingested_names:
             st.rerun()
     elif files:
         # Only PDF(s) were attached — ingest cleanly without a missing-question warning
@@ -1849,6 +2067,8 @@ def _render_scheme_directory_row(
     key_prefix: str,
     idx: int,
     lang: str,
+    body_slot: Any = None,
+    status_slot: Any = None,
 ) -> None:
     """Render a single Active, Indexed, or Closed scheme row with profile-aware Ask."""
     title = info["title_ta"] if lang == "ta" else info["title_en"]
@@ -1897,9 +2117,16 @@ def _render_scheme_directory_row(
         ):
             if _has_citizen_profile():
                 _clear_previous_result()
+                _clear_verified_documents()
                 st.session_state["_understood_profile"] = None
                 st.session_state["citizen_query"] = ask_query
-                _run_evaluation(_build_profile_payload(), ask_query, force_fresh=False)
+                _run_evaluation(
+                    _build_profile_payload(),
+                    ask_query,
+                    force_fresh=False,
+                    body_slot=body_slot,
+                    status_slot=status_slot,
+                )
                 st.rerun()
             elif not st.session_state.get("_dialog_opened_this_run"):
                 st.session_state["_dialog_opened_this_run"] = True
@@ -1907,7 +2134,7 @@ def _render_scheme_directory_row(
                 _open_scheme_ask_dialog(info)
 
 
-def _render_active_schemes_card() -> None:
+def _render_active_schemes_card(*, body_slot: Any = None, status_slot: Any = None) -> None:
     """Render Active Schemes directory card and optional Closed / Archived section."""
     config = load_existing_config() or {}
     uploaded_files: list[str] = config.get("uploaded_files", [])
@@ -1940,6 +2167,8 @@ def _render_active_schemes_card() -> None:
                 key_prefix="active",
                 idx=idx,
                 lang=lang,
+                body_slot=body_slot,
+                status_slot=status_slot,
             )
             if idx < len(active_items) - 1:
                 st.divider()
@@ -1958,12 +2187,14 @@ def _render_active_schemes_card() -> None:
                     key_prefix="closed",
                     idx=idx,
                     lang=lang,
+                    body_slot=body_slot,
+                    status_slot=status_slot,
                 )
                 if idx < len(closed_items) - 1:
                     st.divider()
 
 
-def _render_home_state() -> None:
+def _render_home_state(*, body_slot: Any = None, status_slot: Any = None) -> None:
     """Render clean single-column frontier-AI Home State."""
     lang = st.session_state.get("ui_lang", "en")
 
@@ -1989,7 +2220,13 @@ def _render_home_state() -> None:
         )
 
     if submission:
-        _handle_chat_submission(submission, force_fresh=False, rerun_on_success=True)
+        _handle_chat_submission(
+            submission,
+            force_fresh=False,
+            rerun_on_success=True,
+            body_slot=body_slot,
+            status_slot=status_slot,
+        )
 
     # 2. Compact "Try asking" row of 4 clickable starter query chips
     st.caption(f":material/tips_and_updates: **{_t('try_asking_heading')}**")
@@ -2005,18 +2242,23 @@ def _render_home_state() -> None:
                 icon=chip["icon"],
                 width="stretch",
             ):
-                if _run_intake_pipeline(audio_bytes=None, raw_text=query_text):
-                    st.rerun()
+                _run_intake_pipeline(
+                    audio_bytes=None,
+                    raw_text=query_text,
+                    body_slot=body_slot,
+                    status_slot=status_slot,
+                )
+                st.rerun()
 
     st.write("")
 
     # 3. Active Schemes directory card
-    _render_active_schemes_card()
+    _render_active_schemes_card(body_slot=body_slot, status_slot=status_slot)
 
 
 # ── Results State Components ─────────────────────────────────────────────────
 
-def _render_details_drawer() -> None:
+def _render_details_drawer(*, body_slot: Any = None, status_slot: Any = None) -> None:
     """Render the collapsible 'Review / Edit Citizen Details' drawer."""
     expanded = st.session_state.get("expand_details", False)
 
@@ -2051,10 +2293,118 @@ def _render_details_drawer() -> None:
             if not query_text:
                 st.warning(_t("warn_empty_query"), icon=":material/warning:")
             else:
-                _run_evaluation(_build_profile_payload(), query_text, force_fresh_inside)
+                active_docs = st.session_state.get("verified_documents") or None
+                _run_evaluation(
+                    _build_profile_payload(),
+                    query_text,
+                    force_fresh_inside,
+                    verified_documents=active_docs,
+                    body_slot=body_slot,
+                    status_slot=status_slot,
+                )
+                st.rerun()
 
 
-def _render_results_state() -> None:
+def _render_supporting_proof_uploader(
+    verdict: str,
+    assessment: dict[str, Any],
+    *,
+    body_slot: Any = None,
+    status_slot: Any = None,
+) -> None:
+    """Render in-memory citizen proof uploader & verified findings summary below checklist."""
+    norm_verdict = (verdict or "NOT_IN_DOCUMENT").strip().upper()
+
+    def _render_uploader_controls() -> None:
+        st.caption(f":material/security: {_t('proof_privacy_caption')}")
+        proof_files = st.file_uploader(
+            _t("proof_uploader_label"),
+            type=["pdf", "png", "jpg", "jpeg", "webp"],
+            accept_multiple_files=True,
+            max_upload_size=10,
+            on_change="ignore",
+            key=f"proof_uploader_{st.session_state.get('proof_widget_version', 0)}",
+        )
+        if st.button(
+            _t("btn_verify_docs"),
+            type="primary",
+            icon=":material/verified:",
+            key="btn_verify_docs",
+        ):
+            if not proof_files:
+                st.warning(_t("proof_no_files_warn"), icon=":material/warning:")
+            else:
+                _run_proof_verification(
+                    list(proof_files),
+                    assessment,
+                    body_slot=body_slot,
+                    status_slot=status_slot,
+                )
+                st.rerun()
+
+    if norm_verdict == "NEEDS_VERIFICATION":
+        with st.container(border=True):
+            st.markdown(f"#### :material/fact_check: {_t('proof_uploader_heading')}")
+            _render_uploader_controls()
+    elif norm_verdict != "NOT_IN_DOCUMENT":
+        with st.expander(
+            _t("proof_uploader_expander"),
+            expanded=False,
+            icon=":material/upload_file:",
+        ):
+            _render_uploader_controls()
+
+    verified_docs: list[dict[str, Any]] = st.session_state.get("verified_documents") or []
+    if verified_docs:
+        with st.container(border=True):
+            hdr_col, btn_col = st.columns([3, 1], vertical_alignment="center")
+            with hdr_col:
+                st.markdown(f"#### :material/verified: {_t('proof_findings_heading')}")
+            with btn_col:
+                if st.button(
+                    _t("btn_clear_proofs"),
+                    type="secondary",
+                    icon=":material/delete_sweep:",
+                    width="stretch",
+                    key="btn_clear_proofs",
+                ):
+                    _clear_verified_documents()
+                    query_text = st.session_state.get("citizen_query", "").strip()
+                    if query_text:
+                        _run_evaluation(
+                            _build_profile_payload(),
+                            query_text,
+                            force_fresh=False,
+                            verified_documents=None,
+                            body_slot=body_slot,
+                            status_slot=status_slot,
+                        )
+                    st.session_state["_pending_toast"] = _t("proof_cleared_toast")
+                    st.rerun()
+
+            for idx, item in enumerate(verified_docs):
+                fname = str(item.get("filename") or f"Document {idx + 1}")
+                doc_type = str(item.get("document_type") or "Document")
+                conf = str(item.get("confidence") or "medium").lower()
+                if conf == "high":
+                    conf_badge = ":green-badge[High]"
+                elif conf == "low":
+                    conf_badge = ":red-badge[Low]"
+                else:
+                    conf_badge = ":orange-badge[Medium]"
+
+                st.markdown(f"**{fname}** — {doc_type} {conf_badge}")
+                facts = item.get("verified_facts") or []
+                if facts:
+                    st.markdown("\n".join(f"- {fact}" for fact in facts))
+                impact = (item.get("rule_impact") or "").strip()
+                if impact:
+                    st.caption(f"**{_t('proof_impact_label')}:** {impact}")
+                if idx < len(verified_docs) - 1:
+                    st.divider()
+
+
+def _render_results_state(*, body_slot: Any = None, status_slot: Any = None) -> None:
     """Render the 2-column Results Dashboard when an active verdict or error exists."""
     left_col, right_col = st.columns([1, 1.45], gap="large")
 
@@ -2070,7 +2420,13 @@ def _render_results_state() -> None:
             )
 
         if submission:
-            _handle_chat_submission(submission, force_fresh=False, rerun_on_success=False)
+            _handle_chat_submission(
+                submission,
+                force_fresh=False,
+                rerun_on_success=True,
+                body_slot=body_slot,
+                status_slot=status_slot,
+            )
 
         if st.button(
             _t("btn_new_check"),
@@ -2086,7 +2442,7 @@ def _render_results_state() -> None:
         if understood is not None:
             _render_understood_strip(understood)
 
-        _render_details_drawer()
+        _render_details_drawer(body_slot=body_slot, status_slot=status_slot)
 
     # ── Right Column: Grounded Decision & Automated Workflow ──────────────────
     with right_col:
@@ -2177,6 +2533,14 @@ def _render_results_state() -> None:
             eval_id = st.session_state.get("eval_counter", 0)
             for idx, doc_name in enumerate(req_docs):
                 st.checkbox(doc_name, key=f"doc_check_{eval_id}_{idx}")
+
+        # Supporting Proof Uploader & Verified Findings Summary
+        _render_supporting_proof_uploader(
+            verdict=verdict,
+            assessment=assessment,
+            body_slot=body_slot,
+            status_slot=status_slot,
+        )
 
         # Verified Policy Citations
         with st.expander(
@@ -2276,33 +2640,58 @@ def main() -> None:
     _render_header_with_lang()
     _render_sidebar()
 
+    status_slot = st.empty()
+    body_slot = st.empty()
+
     # Execute queued runs (sidebar preset, profile modal re-check, or scheme modal ask)
     if st.session_state.pop("_pending_preset_run", False):
         query_text = st.session_state.get("citizen_query", "").strip()
         if query_text:
-            _run_evaluation(_build_profile_payload(), query_text, force_fresh=False)
+            _run_evaluation(
+                _build_profile_payload(),
+                query_text,
+                force_fresh=False,
+                body_slot=body_slot,
+                status_slot=status_slot,
+            )
 
     if st.session_state.pop("_pending_profile_recheck", False):
         query_text = st.session_state.get("citizen_query", "").strip()
         if query_text:
             _clear_previous_result()
-            _run_evaluation(_build_profile_payload(), query_text, force_fresh=False)
+            active_docs = st.session_state.get("verified_documents") or None
+            _run_evaluation(
+                _build_profile_payload(),
+                query_text,
+                force_fresh=False,
+                verified_documents=active_docs,
+                body_slot=body_slot,
+                status_slot=status_slot,
+            )
 
     pending_scheme_query = st.session_state.pop("_pending_scheme_ask_query", None)
     if pending_scheme_query:
         _clear_previous_result()
+        _clear_verified_documents()
         st.session_state["_understood_profile"] = None
-        _run_evaluation(_build_profile_payload(), pending_scheme_query, force_fresh=False)
+        _run_evaluation(
+            _build_profile_payload(),
+            pending_scheme_query,
+            force_fresh=False,
+            body_slot=body_slot,
+            status_slot=status_slot,
+        )
 
     has_active_verdict = (
         st.session_state.get("rag_result") is not None
         or st.session_state.get("rag_error") is not None
     )
 
-    if has_active_verdict:
-        _render_results_state()
-    else:
-        _render_home_state()
+    with body_slot.container():
+        if has_active_verdict:
+            _render_results_state(body_slot=body_slot, status_slot=status_slot)
+        else:
+            _render_home_state(body_slot=body_slot, status_slot=status_slot)
 
     _inject_tamil_font_link()
 
