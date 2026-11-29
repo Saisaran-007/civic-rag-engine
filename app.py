@@ -91,10 +91,9 @@ UI_TEXT: dict[str, dict[str, str]] = {
             "or attach a scheme PDF in one bar."
         ),
         "unified_input_placeholder": (
-            "Ask about a scheme, record voice, or attach a PDF "
-            "(e.g. I am Arun from Erode, age 26, carpenter...)"
+            "Ask about a scheme, speak, or attach PDF (e.g. Arun, 26, Erode)"
         ),
-        "followup_input_placeholder": "Ask a follow-up, speak, or attach a scheme PDF...",
+        "followup_input_placeholder": "Ask follow-up, speak, or attach PDF",
         "try_asking_heading": "Try asking",
         "active_schemes_heading": "Active Schemes",
         "active_schemes_subheading": "Verified policy guidelines currently indexed in the knowledge base",
@@ -240,12 +239,9 @@ UI_TEXT: dict[str, dict[str, str]] = {
             "அல்லது திட்ட PDF-ஐ இணைத்து ஒரே இடத்தில் தகுதி அறியுங்கள்."
         ),
         "unified_input_placeholder": (
-            "உங்கள் கேள்வியைக் கேளுங்கள், குரல் பதிவு செய்யுங்கள், "
-            "அல்லது திட்ட PDF இணைக்கவும்..."
+            "திட்டம் பற்றி கேளுங்கள், பேசுங்கள் அல்லது PDF இணைக்கவும்..."
         ),
-        "followup_input_placeholder": (
-            "அடுத்த கேள்வியைக் கேளுங்கள், பேசுங்கள், அல்லது PDF இணைக்கவும்..."
-        ),
+        "followup_input_placeholder": "தொடர் கேள்வி, குரல் அல்லது PDF",
         "try_asking_heading": "இதைக் கேட்டுப் பாருங்கள்",
         "active_schemes_heading": "செயலில் உள்ள திட்டங்கள்",
         "active_schemes_subheading": "அறிவுத் தளத்தில் தற்போது பதிவாகியுள்ள அதிகாரப்பூர்வ திட்ட வழிகாட்டிகள்",
@@ -2545,7 +2541,7 @@ def _render_results_state(*, body_slot: Any = None, status_slot: Any = None) -> 
         # Verified Policy Citations
         with st.expander(
             f"{_t('citations_heading')} ({len(citations)})",
-            expanded=bool(citations),
+            expanded=False,
             icon=":material/menu_book:",
         ):
             if citations:
