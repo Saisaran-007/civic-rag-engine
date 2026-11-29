@@ -1,17 +1,23 @@
 """
 app.py – CivicRAG Bilingual Scheme & Document Engine (Streamlit 1.67 UI).
 
-Single-screen civic workflow:
+Two-state frontier-AI civic workspace:
   - Sidebar: Indexed PDFs from store_config.json, File Search Store ID,
     model fallback chain badge, live PDF upload & indexing, and 4 demo presets.
-  - Main Left Top: "Speak or Ask First" card — voice recorder + single-line
-    quick-ask box — with one-click eligibility check & AI profile extraction.
-  - Main Left Mid: Collapsible "Review / Edit Citizen Details" drawer with
-    38-district dropdown, monthly/yearly income helper, force-fresh checkbox,
-    and secondary Re-check button.
-  - Main Right: Grounded Decision, bilingual explanations, rule-by-rule checks,
-    interactive document checklist, verified citations, letter previews, and
-    in-memory .docx downloads (English, Tamil, Bilingual).
+  - Home State (when no active verdict exists):
+      1. Top header (CivicRAG + subtitle + English | தமிழ் switcher).
+      2. Unified single-bar st.chat_input (Text + Voice + PDF Upload) inside a
+         bordered Civic Teal container.
+      3. Compact "Try asking" row of 4 clickable starter query chips.
+      4. "Active Schemes" directory card dynamically reflecting all indexed PDFs.
+  - Results State (when an active verdict or error exists):
+      - Left column: Compact follow-up st.chat_input, "New Check" reset button,
+        "Understood Details" summary strip, and collapsible "Review / Edit Citizen
+        Details" drawer (38 TN districts, monthly/yearly income helper, Re-check).
+      - Right column: Grounded Verdict banner, Tamil-first bilingual explanation
+        tabs, on-demand cached gTTS playback, rule-by-rule badges, interactive
+        document checklist, verified policy citations, letter previews, and
+        in-memory .docx downloads (English, Tamil, Bilingual).
 """
 
 from __future__ import annotations
@@ -65,18 +71,28 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_index_fail": "Failed to index '{filename}': {error}",
         "sidebar_presets_heading": "One-Click Demo Cases",
         "system_info_expander": "System & Model Info",
-        # Speak or Ask First card
-        "voice_card_heading": "Speak or Ask First",
-        "voice_card_subheading": "Record your question or type it — get your eligibility answer in one click.",
-        "voice_label": ":material/mic: Record your question (Tamil, Tanglish, or English)",
-        "quick_ask_label": "Or type your question here",
-        "quick_ask_placeholder": (
-            "e.g. I am Arun from Erode, age 26, carpenter, monthly income ₹10,000. "
-            "Can I get a Vishwakarma loan?"
+        # Unified input bar & Home state
+        "unified_input_heading": "Ask, Speak, or Upload a Scheme PDF",
+        "unified_input_subheading": (
+            "Type your question in English or Tamil, record your voice, "
+            "or attach a scheme PDF in one bar."
         ),
-        "btn_check_eligibility": "Check Eligibility from Voice / Message",
-        "btn_clear": "Clear",
-        "warn_no_input": "Please record your voice or type a question first.",
+        "unified_input_placeholder": (
+            "Ask about a scheme, record voice, or attach a PDF "
+            "(e.g. I am Arun from Erode, age 26, carpenter...)"
+        ),
+        "followup_input_placeholder": "Ask a follow-up, speak, or attach a scheme PDF...",
+        "try_asking_heading": "Try asking",
+        "active_schemes_heading": "Active Schemes",
+        "active_schemes_subheading": "Verified policy guidelines currently indexed in the knowledge base",
+        "scheme_status_active": "Active",
+        "scheme_ask_btn": "Ask",
+        "no_schemes_home": (
+            "No scheme PDFs indexed yet. Attach a PDF in the bar above "
+            "or upload one from the sidebar."
+        ),
+        "btn_new_check": "New Check",
+        "pdf_ingest_success": "Indexed '{filename}' into Knowledge Base.",
         # Understood Details strip
         "understood_heading": "Understood Details",
         "understood_transcript": "Heard",
@@ -99,7 +115,6 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "label_query": "Citizen Query (English or தமிழ்)",
         "placeholder_query": "Describe the scheme, loan, or subsidy question in English or Tamil...",
         "btn_analyze": "Re-check with Edited Details",
-        "btn_analyze_primary": "Analyze Eligibility & Draft Documents",
         "chk_force_fresh": "Force Fresh API Call",
         "warn_empty_query": "Please enter a citizen query (or select a Demo Case in the sidebar).",
         # Income toggle
@@ -108,10 +123,6 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "income_annual_display": "= ₹{amount:,} / year",
         # Right panel
         "right_heading": "Grounded Decision & Automated Workflow",
-        "idle_banner": (
-            "Record your voice or type your question above and press **Check Eligibility** — "
-            "or click a Demo Case in the sidebar."
-        ),
         "eval_fail": "Evaluation failed: {error}",
         "cache_badge": "Cached run — 0 API calls",
         "verdict_label": "Verdict",
@@ -135,10 +146,11 @@ UI_TEXT: dict[str, dict[str, str]] = {
         # Status tracker
         "status_running": "Running CivicRAG 2-Stage Pipeline...",
         "status_extracting": "Extracting citizen profile from your input...",
+        "status_verifying": "Verifying scheme rules & policy letters...",
         "status_complete": "Analysis complete",
         "status_failed": "Analysis failed",
         # Voice-out (TTS)
-        "btn_listen_ta": "தமிழில் கேளுங்கள்",
+        "btn_listen_ta": "தமிழில் ஒலிவடிவில் கேளுங்கள்",
         "btn_listen_en": "Listen in English",
         "tts_warning": (
             "Voice playback is temporarily unavailable (rate-limited or offline). / "
@@ -170,18 +182,30 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "sidebar_index_fail": "'{filename}' பதிவு தோல்வி: {error}",
         "sidebar_presets_heading": "ஒரே கிளிக் டெமோ மாதிரிகள்",
         "system_info_expander": "கணினி & மாடல் விவரங்கள்",
-        # Speak or Ask First card
-        "voice_card_heading": "முதலில் பேசுங்கள் அல்லது கேளுங்கள்",
-        "voice_card_subheading": "உங்கள் கேள்வியை பதிவு செய்யுங்கள் அல்லது தட்டச்சு செய்யுங்கள் — ஒரே கிளிக்கில் தகுதி பதில் பெறுங்கள்.",
-        "voice_label": ":material/mic: உங்கள் கேள்வியை பதிவு செய்யுங்கள் (தமிழ், Tanglish, அல்லது English)",
-        "quick_ask_label": "அல்லது உங்கள் கேள்வியை இங்கே தட்டச்சு செய்யுங்கள்",
-        "quick_ask_placeholder": (
-            "எ.கா. நான் ஈரோடு அருண், வயது 26, தச்சர், மாதம் ₹10,000 வருமானம். "
-            "விஸ்வகர்மா கடன் கிடைக்குமா?"
+        # Unified input bar & Home state
+        "unified_input_heading": "பேசுங்கள் அல்லது உங்கள் கேள்வியைக் கேளுங்கள்",
+        "unified_input_subheading": (
+            "தமிழ் அல்லது ஆங்கிலத்தில் தட்டச்சு செய்யுங்கள், குரலில் பேசுங்கள், "
+            "அல்லது திட்ட PDF-ஐ இணைத்து ஒரே இடத்தில் தகுதி அறியுங்கள்."
         ),
-        "btn_check_eligibility": "குரல் / கேள்வி மூலம் தகுதி சரிபார்க்கவும்",
-        "btn_clear": "அழி",
-        "warn_no_input": "முதலில் உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வி தட்டச்சு செய்யுங்கள்.",
+        "unified_input_placeholder": (
+            "உங்கள் கேள்வியைக் கேளுங்கள், குரல் பதிவு செய்யுங்கள், "
+            "அல்லது திட்ட PDF இணைக்கவும்..."
+        ),
+        "followup_input_placeholder": (
+            "அடுத்த கேள்வியைக் கேளுங்கள், பேசுங்கள், அல்லது PDF இணைக்கவும்..."
+        ),
+        "try_asking_heading": "இதைக் கேட்டுப் பாருங்கள்",
+        "active_schemes_heading": "செயலில் உள்ள திட்டங்கள்",
+        "active_schemes_subheading": "அறிவுத் தளத்தில் தற்போது பதிவாகியுள்ள அதிகாரப்பூர்வ திட்ட வழிகாட்டிகள்",
+        "scheme_status_active": "செயலில்",
+        "scheme_ask_btn": "கேள்வி கேளுங்கள்",
+        "no_schemes_home": (
+            "திட்ட PDFகள் இன்னும் பதிவாகவில்லை. மேலே உள்ள உள்ளீட்டில் PDF இணைக்கவும் "
+            "அல்லது பக்கப்பட்டியில் பதிவேற்றவும்."
+        ),
+        "btn_new_check": "புதிய சரிபார்ப்பு",
+        "pdf_ingest_success": "'{filename}' அறிவுத் தளத்தில் பதிவு செய்யப்பட்டது.",
         # Understood Details strip
         "understood_heading": "புரிந்த விவரங்கள்",
         "understood_transcript": "கேட்டது",
@@ -204,7 +228,6 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "label_query": "உங்கள் கேள்வி (தமிழ் அல்லது English)",
         "placeholder_query": "திட்டம், கடன் அல்லது மானியம் பற்றிய கேள்வியை தமிழிலோ ஆங்கிலத்திலோ எழுதுங்கள்...",
         "btn_analyze": "திருத்திய விவரங்களுடன் மீண்டும் சரிபார்க்கவும்",
-        "btn_analyze_primary": "தகுதியை சரிபார்த்து ஆவணம் உருவாக்கவும்",
         "chk_force_fresh": "புதிய AI சரிபார்ப்பு",
         "warn_empty_query": "கேள்வியை உள்ளிடவும் (அல்லது பக்கப்பட்டியில் உள்ள டெமோ மாதிரியை தேர்ந்தெடுக்கவும்).",
         # Income toggle
@@ -213,11 +236,6 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "income_annual_display": "= ₹{amount:,} / ஆண்டு",
         # Right panel
         "right_heading": "ஆதாரப்பூர்வ முடிவு & தானியங்கி செயல்முறை",
-        "idle_banner": (
-            "மேலே உங்கள் குரலை பதிவு செய்யுங்கள் அல்லது கேள்வியை தட்டச்சு செய்யுங்கள், "
-            "பிறகு **தகுதி சரிபார்க்கவும்** பொத்தானை அழுத்தவும் — "
-            "அல்லது பக்கப்பட்டியில் டெமோ மாதிரியை தேர்ந்தெடுக்கவும்."
-        ),
         "eval_fail": "சரிபார்ப்பு தோல்வி: {error}",
         "cache_badge": "நினைவகத்திலிருந்து — 0 API அழைப்புகள்",
         "verdict_label": "முடிவு",
@@ -241,10 +259,11 @@ UI_TEXT: dict[str, dict[str, str]] = {
         # Status tracker
         "status_running": "CivicRAG 2-நிலை செயல்முறை இயங்குகிறது...",
         "status_extracting": "உங்கள் உள்ளீட்டிலிருந்து குடிமகன் சுயவிவரம் பிரித்தெடுக்கிறது...",
+        "status_verifying": "திட்ட விதிகள் & விண்ணப்பக் கடிதங்கள் சரிபார்க்கிறது...",
         "status_complete": "பகுப்பாய்வு முடிந்தது",
         "status_failed": "பகுப்பாய்வு தோல்வி",
-        # Voice-out (TTS)
-        "btn_listen_ta": "தமிழில் கேளுங்கள்",
+        # Voice-out (TTS) — explicitly unambiguous from asking
+        "btn_listen_ta": "தமிழில் ஒலிவடிவில் கேளுங்கள்",
         "btn_listen_en": "Listen in English",
         "tts_warning": (
             "குரல் இயக்கம் தற்காலிகமாக கிடைக்கவில்லை (இணைய இணைப்பு அல்லது வரம்பு). / "
@@ -322,6 +341,121 @@ def _district_selectbox_index(district_str: str) -> int:
         return _DISTRICT_OPTIONS.index(district_str)
     # Non-empty but not in canonical list → "Other"
     return len(_DISTRICT_OPTIONS) - 1
+
+
+# ── Active Schemes Catalog & Starter Chips ──────────────────────────────────
+
+SCHEME_METADATA_MAP: dict[str, dict[str, str]] = {
+    "PM Surya Ghar Muft Bijli Yojana Scheme Guideline.pdf": {
+        "title_en": "PM Surya Ghar: Muft Bijli Yojana",
+        "title_ta": "PM சூர்யா கர்: இலவச மின்சாரத் திட்டம்",
+        "dept_en": "Central · Energy",
+        "dept_ta": "மத்திய அரசு · எரிசக்தி",
+        "icon": ":material/solar_power:",
+        "ask_en": "What are the eligibility rules, domestic module requirements, and subsidy limits under PM Surya Ghar Muft Bijli Yojana?",
+        "ask_ta": "PM சூர்யா கர் இலவச மின்சாரத் திட்டத்தின் தகுதி விதிகள், உள்நாட்டு பேனல் நிபந்தனைகள் மற்றும் மானிய வரம்புகள் என்ன?",
+    },
+    "PM Vishwakarma Yojana Scheme Guidelines.pdf": {
+        "title_en": "PM Vishwakarma Artisan Scheme",
+        "title_ta": "PM விஸ்வகர்மா கைவினைஞர் திட்டம்",
+        "dept_en": "Central · Artisans",
+        "dept_ta": "மத்திய அரசு · கைவினைஞர்கள்",
+        "icon": ":material/handyman:",
+        "ask_en": "Who is eligible for PM Vishwakarma loans, what is the one-per-family rule, and what documents are required?",
+        "ask_ta": "PM விஸ்வகர்மா கடன் பெற யார் தகுதியுடையவர், குடும்பத்திற்கு ஒருவர் விதி மற்றும் தேவையான ஆவணங்கள் என்ன?",
+    },
+    "TN_Minorities_Welfare_Policy_Note_2026_27.pdf": {
+        "title_en": "TN Minorities Welfare & Scholarships",
+        "title_ta": "தமிழ்நாடு சிறுபான்மையினர் நலன் & உதவித்தொகை",
+        "dept_en": "Tamil Nadu · Minorities Welfare",
+        "dept_ta": "தமிழ்நாடு · சிறுபான்மையினர் நலன்",
+        "icon": ":material/school:",
+        "ask_en": "What scholarships and welfare support are available under the Tamil Nadu Minorities Welfare Policy Note 2026-27?",
+        "ask_ta": "தமிழ்நாடு சிறுபான்மையினர் நலக் கொள்கை 2026-27-ன் கீழ் கிடைக்கும் கல்வி உதவித்தொகைகள் மற்றும் நலத்திட்டங்கள் என்ன?",
+    },
+    "TN_UYEGP_GO_Ms_No_80_2010.pdf": {
+        "title_en": "TN UYEGP Entrepreneurship Loan (GO 80)",
+        "title_ta": "தமிழ்நாடு UYEGP இளைஞர் தொழில் முனைவோர் கடன்",
+        "dept_en": "Tamil Nadu · Entrepreneurship",
+        "dept_ta": "தமிழ்நாடு · தொழில் முனைவு",
+        "icon": ":material/storefront:",
+        "ask_en": "What are the age, income, education, and project cost rules for the Tamil Nadu UYEGP loan scheme?",
+        "ask_ta": "தமிழ்நாடு UYEGP தொழில் கடன் திட்டத்திற்கான வயது, வருமானம், கல்வித் தகுதி மற்றும் திட்ட மதிப்பீட்டு விதிகள் என்ன?",
+    },
+}
+
+
+def _get_scheme_display_info(filename: str) -> dict[str, str]:
+    """Map an indexed PDF filename to bilingual display metadata."""
+    if filename in SCHEME_METADATA_MAP:
+        return SCHEME_METADATA_MAP[filename]
+
+    clean_stem = Path(filename).stem.replace("_", " ").replace("-", " ").strip()
+    return {
+        "title_en": clean_stem or filename,
+        "title_ta": clean_stem or filename,
+        "dept_en": "Indexed Policy · Custom PDF",
+        "dept_ta": "பதிவான கொள்கை · புதிய PDF",
+        "icon": ":material/description:",
+        "ask_en": f"Summarize the eligibility criteria and required documents in {clean_stem or filename}.",
+        "ask_ta": f"{clean_stem or filename} திட்டத்தின் தகுதி விதிகள் மற்றும் தேவையான ஆவணங்களை விளக்கவும்.",
+    }
+
+
+STARTER_CHIPS: list[dict[str, str]] = [
+    {
+        "label_en": "TN UYEGP Business Loan",
+        "label_ta": "TN UYEGP தொழில் கடன்",
+        "icon": ":material/storefront:",
+        "query_en": (
+            "I am 24, unemployed B.E. graduate in Coimbatore, annual family income ₹1,20,000. "
+            "Can I get a ₹2,50,000 service-sector loan for a computer repair center under TN UYEGP?"
+        ),
+        "query_ta": (
+            "நான் கோயம்புத்தூரைச் சேர்ந்த 24 வயது B.E. பட்டதாரி, குடும்ப ஆண்டு வருமானம் ₹1,20,000. "
+            "கணினி பழுதுபார்க்கும் மையம் தொடங்க TN UYEGP திட்டத்தில் ₹2,50,000 கடன் கிடைக்குமா?"
+        ),
+    },
+    {
+        "label_en": "PM Surya Ghar Imported Panels",
+        "label_ta": "PM சூர்யா கர் இறக்குமதி பேனல்",
+        "icon": ":material/solar_power:",
+        "query_en": (
+            "I am a 38-year-old homeowner in Coimbatore and want to install a 3 kW rooftop "
+            "solar plant using imported Chinese panels. Can I get PM Surya Ghar subsidy?"
+        ),
+        "query_ta": (
+            "நான் கோயம்புத்தூரில் வீட்டு உரிமையாளர். இறக்குமதி செய்யப்பட்ட சீன சோலார் பேனல்கள் மூலம் "
+            "3 kW கூரை சூரிய சக்தி அமைப்பு நிறுவ PM Surya Ghar மானியம் கிடைக்குமா?"
+        ),
+    },
+    {
+        "label_en": "PM Vishwakarma Artisan (Tamil)",
+        "label_ta": "PM விஸ்வகர்மா கைவினைஞர் கடன்",
+        "icon": ":material/handyman:",
+        "query_en": (
+            "என் வயது 26, ஈரோட்டில் தச்சர் (carpenter) வேலை செய்கிறேன், மாதம் ₹10,000 வருமானம். "
+            "என் அப்பா ஏற்கனவே PM Vishwakarma கடன் வாங்கிவிட்டார். எனக்கும் கடன் கிடைக்குமா?"
+        ),
+        "query_ta": (
+            "என் வயது 26, ஈரோட்டில் தச்சர் (carpenter) வேலை செய்கிறேன், மாதம் ₹10,000 வருமானம். "
+            "என் அப்பா ஏற்கனவே PM Vishwakarma கடன் வாங்கிவிட்டார். எனக்கும் கடன் கிடைக்குமா?"
+        ),
+    },
+    {
+        "label_en": "Minority Scholarship",
+        "label_ta": "சிறுபான்மையினர் கல்வி உதவித்தொகை",
+        "icon": ":material/school:",
+        "query_en": (
+            "I am a Class 11 minority community student in Madurai with annual family income ₹1,50,000 "
+            "and 68% marks. Am I eligible for the Tamil Nadu Minority Scholarship?"
+        ),
+        "query_ta": (
+            "நான் மதுரையில் 11-ஆம் வகுப்பு படிக்கும் சிறுபான்மையின மாணவர், குடும்ப ஆண்டு வருமானம் ₹1,50,000, "
+            "மதிப்பெண் 68%. தமிழ்நாடு சிறுபான்மையினர் கல்வி உதவித்தொகைக்கு விண்ணப்பிக்க தகுதியா?"
+        ),
+    },
+]
 
 
 # ── Demo Presets ─────────────────────────────────────────────────────────────
@@ -418,13 +552,16 @@ _RULE_STATUS_RE = re.compile(
 
 
 def _inject_civic_styles() -> None:
-    """Apply Noto Sans Tamil fallback stack and theme-adaptive card CSS variables."""
+    """Apply Noto Sans Tamil fallback stack and theme-adaptive Civic Teal CSS variables."""
     st.html(
         """
         <style>
             .stApp {
                 --secondary-background-color: light-dark(#F1F5F4, #182026);
                 --text-color: light-dark(#1A1D1F, #EDF2F7);
+                --civic-teal: light-dark(#0F766E, #5EEAD4);
+                --civic-border: color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
+                --civic-muted: color-mix(in srgb, var(--text-color, currentColor) 68%, transparent);
                 --civic-font-stack: 'Plus Jakarta Sans', 'Noto Sans Tamil', sans-serif;
             }
             html, body, .stApp,
@@ -434,6 +571,53 @@ def _inject_civic_styles() -> None:
             .stApp [data-testid="stText"],
             .civic-card {
                 font-family: 'Plus Jakarta Sans', 'Noto Sans Tamil', sans-serif;
+            }
+            .civic-intake-header {
+                border-left: 4px solid #0F766E;
+                padding-left: 12px;
+                margin-bottom: 10px;
+            }
+            .civic-intake-title {
+                font-size: 1.08rem;
+                font-weight: 700;
+                color: light-dark(#0F766E, #5EEAD4);
+                margin-bottom: 2px;
+            }
+            .civic-intake-sub {
+                font-size: 0.87rem;
+                color: color-mix(in srgb, var(--text-color, currentColor) 70%, transparent);
+                line-height: 1.45;
+            }
+            .civic-active-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                background: light-dark(#DCFCE7, rgba(34, 197, 94, 0.16));
+                color: light-dark(#15803D, #4ADE80);
+                border: 1px solid light-dark(#BBF7D0, rgba(74, 222, 128, 0.28));
+                border-radius: 999px;
+                padding: 2px 10px;
+                font-size: 0.74rem;
+                font-weight: 600;
+                white-space: nowrap;
+            }
+            .civic-scheme-dept {
+                font-size: 0.78rem;
+                color: color-mix(in srgb, var(--text-color, currentColor) 66%, transparent);
+                font-weight: 500;
+            }
+            .civic-scheme-title {
+                font-size: 0.94rem;
+                font-weight: 600;
+                color: var(--text-color, inherit);
+                line-height: 1.35;
+            }
+            [data-testid="stChatInput"] {
+                border-color: light-dark(rgba(15, 118, 110, 0.35), rgba(94, 234, 212, 0.28)) !important;
+            }
+            [data-testid="stChatInput"]:focus-within {
+                border-color: light-dark(#0F766E, #5EEAD4) !important;
+                box-shadow: 0 0 0 1px light-dark(#0F766E, #5EEAD4) !important;
             }
         </style>
         """
@@ -451,11 +635,11 @@ def _inject_tamil_font_link() -> None:
 def _init_session_state() -> None:
     defaults: dict[str, Any] = {
         # Core citizen profile fields
-        "citizen_name": "Priya Dharshini",
-        "citizen_age": 24,
-        "citizen_district": "Coimbatore, Tamil Nadu",
-        "citizen_occupation": "Unemployed B.E. Graduate",
-        "citizen_income": 120000,
+        "citizen_name": "",
+        "citizen_age": 0,
+        "citizen_district": "Not Specified",
+        "citizen_occupation": "",
+        "citizen_income": 0,
         "citizen_query": "",
         # RAG results
         "rag_result": None,
@@ -468,12 +652,11 @@ def _init_session_state() -> None:
         # UI state
         "ui_lang": "en",
         "_prev_ui_lang": "en",
-        # Voice / quick-ask card state
-        "quick_ask_text": "",
+        # Intake extraction state
         "_last_intake_hash": "",
         "_understood_profile": None,
-        # Audio widget version counter (increment to clear recorded waveform)
-        "audio_widget_version": 0,
+        "_pending_preset_run": False,
+        "_pending_toast": None,
         # Details drawer state
         "expand_details": False,
         # Income mode: "yearly" or "monthly"
@@ -490,7 +673,7 @@ def _init_session_state() -> None:
 
 
 def _clear_previous_result() -> None:
-    """Immediately clear stale result and error so the right panel resets."""
+    """Immediately clear stale result and error."""
     st.session_state["rag_result"] = None
     st.session_state["rag_error"] = None
     st.session_state["_cache_hit"] = False
@@ -498,10 +681,8 @@ def _clear_previous_result() -> None:
 
 
 def _reset_citizen() -> None:
-    """Full clear: wipe voice waveform, text, form, verdict, and understood strip."""
+    """Full reset back to Home State: wipe form, verdict, and understood strip."""
     _clear_previous_result()
-    st.session_state["audio_widget_version"] = st.session_state.get("audio_widget_version", 0) + 1
-    st.session_state["quick_ask_text"] = ""
     st.session_state["citizen_name"] = ""
     st.session_state["citizen_age"] = 0
     st.session_state["citizen_district"] = "Not Specified"
@@ -510,11 +691,15 @@ def _reset_citizen() -> None:
     st.session_state["citizen_income"] = 0
     st.session_state["citizen_income_monthly"] = 0
     st.session_state["income_mode"] = "yearly"
+    st.session_state["citizen_query"] = ""
+    st.session_state["expand_details"] = False
     st.session_state["_understood_profile"] = None
     st.session_state["_last_intake_hash"] = ""
+    st.session_state["_pending_preset_run"] = False
 
 
 def _apply_preset(preset: dict[str, Any]) -> None:
+    """Populate profile fields from a sidebar demo preset and queue evaluation."""
     _clear_previous_result()
     st.session_state["citizen_name"] = preset["name"]
     st.session_state["citizen_age"] = preset["age"]
@@ -522,30 +707,25 @@ def _apply_preset(preset: dict[str, Any]) -> None:
     st.session_state["citizen_occupation"] = preset["occupation"]
     st.session_state["citizen_income"] = preset["income"]
     st.session_state["citizen_query"] = preset["query"]
-    # Populate quick_ask_text with the preset query so the voice card shows it
-    st.session_state["quick_ask_text"] = preset["query"]
-    # Set income mode to yearly (all presets use annual figures)
     st.session_state["income_mode"] = "yearly"
-    # Clear "Other" district text if preset district is in the official list
+    st.session_state["citizen_income_monthly"] = 0
     if preset["district"] in _DISTRICT_OPTIONS:
         st.session_state["district_other_text"] = ""
     else:
         st.session_state["district_other_text"] = preset["district"]
-    # Auto-expand the details drawer so judges can inspect preset inputs
     st.session_state["expand_details"] = True
-    # Clear the understood-profile strip (it was from a previous voice/text run)
     st.session_state["_understood_profile"] = None
     st.session_state["_last_intake_hash"] = ""
+    st.session_state["_pending_preset_run"] = True
 
 
 def _make_cache_key(profile: dict[str, Any], user_query: str) -> str:
     """Build a stable, normalized cache key from (profile, query)."""
-    normalized = json.dumps(
+    return json.dumps(
         {"profile": profile, "query": user_query},
         sort_keys=True,
         ensure_ascii=False,
     )
-    return normalized
 
 
 def _make_intake_hash(audio_bytes: bytes | None, text: str) -> str:
@@ -689,7 +869,7 @@ def _render_understood_strip(extracted: Any) -> None:
         (_t("understood_income"), income_val),
     ]
     fields_html = "".join(
-        f'<div style="min-width:120px; flex:1 1 135px;">'
+        f'<div style="min-width:110px; flex:1 1 125px;">'
         f'<div style="font-size:0.74rem; font-weight:600; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent); margin-bottom:2px;">'
         f'{html.escape(label)}</div>'
         f'<div style="font-size:0.86rem; font-weight:600; color:var(--text-color, inherit);">'
@@ -756,54 +936,6 @@ def _render_rule_checks(rule_checks: list[str]) -> None:
         st.markdown("\n".join(lines))
 
 
-def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool) -> None:
-    """Check cache, then call evaluate_citizen and store results in session state."""
-    cache_key = _make_cache_key(profile, query_text)
-    cache: dict[str, Any] = st.session_state["eval_cache"]
-
-    if not force_fresh and cache_key in cache:
-        st.session_state["rag_result"] = cache[cache_key]
-        st.session_state["rag_profile"] = profile
-        st.session_state["rag_error"] = None
-        st.session_state["eval_counter"] += 1
-        st.session_state["_cache_hit"] = True
-    else:
-        with st.status(_t("status_running"), expanded=True) as status:
-            try:
-                pipeline_start = time.perf_counter()
-
-                def _status_callback(msg: str) -> None:
-                    st.write(msg)
-
-                result = evaluate_citizen(
-                    profile,
-                    query_text,
-                    status_callback=_status_callback,
-                )
-                pipeline_elapsed = time.perf_counter() - pipeline_start
-
-                st.session_state["rag_result"] = result
-                st.session_state["rag_profile"] = profile
-                st.session_state["rag_error"] = None
-                st.session_state["eval_counter"] += 1
-                st.session_state["_cache_hit"] = False
-                cache[cache_key] = result
-
-                status.update(
-                    label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
-                    state="complete",
-                    expanded=False,
-                )
-            except Exception as exc:
-                st.session_state["rag_result"] = None
-                st.session_state["rag_error"] = str(exc)
-                status.update(
-                    label=_t("status_failed"),
-                    state="error",
-                    expanded=True,
-                )
-
-
 def _resolve_annual_income() -> int:
     """Return the final annual income integer, converting monthly if needed."""
     if st.session_state.get("income_mode") == "monthly":
@@ -819,6 +951,286 @@ def _resolve_district() -> str:
         return other if other else "Not Specified"
     return sel if sel and sel != "Not Specified" else "Not Specified"
 
+
+def _ingest_pdf_files(pdf_files: list[Any], *, show_inline_success: bool = False) -> list[str]:
+    """Upload and index one or more PDF files into the configured File Search Store."""
+    config = load_existing_config() or {}
+    store_name = config.get("file_search_store_name", "")
+    uploaded_files: list[str] = list(config.get("uploaded_files", []))
+
+    if not store_name:
+        st.error(_t("sidebar_index_missing"), icon=":material/error:")
+        return []
+
+    ingested: list[str] = []
+    client = get_client()
+
+    for pdf_file in pdf_files:
+        filename = Path(pdf_file.name).name
+        PDF_DIR.mkdir(parents=True, exist_ok=True)
+        dest_path = PDF_DIR / filename
+        dest_path.write_bytes(pdf_file.getvalue())
+
+        with st.spinner(_t("sidebar_indexing").format(filename=filename)):
+            try:
+                operation = client.file_search_stores.upload_to_file_search_store(
+                    file=str(dest_path),
+                    file_search_store_name=store_name,
+                    config={"display_name": filename},
+                )
+                poll_until_done(client, operation, filename)
+                if filename not in uploaded_files:
+                    uploaded_files.append(filename)
+                save_config(store_name, uploaded_files)
+                ingested.append(filename)
+                if show_inline_success:
+                    st.success(
+                        _t("sidebar_indexed_ok").format(filename=filename),
+                        icon=":material/check_circle:",
+                    )
+            except Exception as exc:
+                st.error(
+                    _t("sidebar_index_fail").format(filename=filename, error=exc),
+                    icon=":material/error:",
+                )
+
+    return ingested
+
+
+def _run_evaluation(profile: dict[str, Any], query_text: str, force_fresh: bool) -> None:
+    """Check cache, then call evaluate_citizen inside st.status with latency timing."""
+    cache_key = _make_cache_key(profile, query_text)
+    cache: dict[str, Any] = st.session_state["eval_cache"]
+
+    if not force_fresh and cache_key in cache:
+        st.session_state["rag_result"] = cache[cache_key]
+        st.session_state["rag_profile"] = profile
+        st.session_state["rag_error"] = None
+        st.session_state["eval_counter"] += 1
+        st.session_state["_cache_hit"] = True
+        return
+
+    with st.status(_t("status_running"), expanded=True) as status:
+        try:
+            pipeline_start = time.perf_counter()
+
+            def _status_callback(msg: str) -> None:
+                st.write(msg)
+
+            result = evaluate_citizen(
+                profile,
+                query_text,
+                status_callback=_status_callback,
+            )
+            pipeline_elapsed = time.perf_counter() - pipeline_start
+
+            st.session_state["rag_result"] = result
+            st.session_state["rag_profile"] = profile
+            st.session_state["rag_error"] = None
+            st.session_state["eval_counter"] += 1
+            st.session_state["_cache_hit"] = False
+            cache[cache_key] = result
+
+            status.update(
+                label=f"{_t('status_complete')} ({pipeline_elapsed:.1f}s total)",
+                state="complete",
+                expanded=False,
+            )
+        except Exception as exc:
+            st.session_state["rag_result"] = None
+            st.session_state["rag_error"] = str(exc)
+            status.update(
+                label=_t("status_failed"),
+                state="error",
+                expanded=True,
+            )
+
+
+def _run_intake_pipeline(
+    *,
+    audio_bytes: bytes | None,
+    raw_text: str,
+    audio_mime: str = "audio/wav",
+    force_fresh: bool = False,
+) -> bool:
+    """Run unified 2-stage extraction + RAG evaluation inside a single st.status."""
+    _clear_previous_result()
+
+    new_hash = _make_intake_hash(audio_bytes, raw_text)
+    last_hash = st.session_state.get("_last_intake_hash", "")
+
+    with st.status(_t("status_running"), expanded=True) as pipeline_status:
+        pipeline_start = time.perf_counter()
+
+        if new_hash != last_hash:
+            stage1_start = time.perf_counter()
+            pipeline_status.write(_t("status_extracting"))
+            try:
+                def _ext_cb(msg: str) -> None:
+                    pipeline_status.write(msg)
+
+                extraction_result = extract_citizen_profile(
+                    audio_bytes=audio_bytes if audio_bytes else None,
+                    audio_mime=audio_mime,
+                    raw_text=raw_text if raw_text else None,
+                    status_callback=_ext_cb,
+                )
+                extracted = extraction_result["profile"]
+                st.session_state["_understood_profile"] = extracted
+                st.session_state["_last_intake_hash"] = new_hash
+
+                stage1_elapsed = time.perf_counter() - stage1_start
+                size_info = ""
+                if audio_bytes:
+                    size_kb = len(audio_bytes) / 1024
+                    size_info = f" (Audio: {size_kb:.0f} KB)"
+                pipeline_status.write(
+                    f":material/check: Profile extracted in {stage1_elapsed:.1f}s{size_info}"
+                )
+            except Exception as exc:
+                st.session_state["rag_error"] = str(exc)
+                pipeline_status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+                return False
+        else:
+            extracted = st.session_state.get("_understood_profile")
+
+        if extracted is None:
+            pipeline_status.update(
+                label=_t("status_failed"),
+                state="error",
+                expanded=True,
+            )
+            return False
+
+        # Populate editable drawer fields from extracted profile cleanly
+        st.session_state["citizen_name"] = extracted.full_name or ""
+        st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
+
+        extracted_district = extracted.district or ""
+        if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
+            st.session_state["citizen_district"] = extracted_district
+            st.session_state["district_other_text"] = ""
+        elif extracted_district:
+            st.session_state["citizen_district"] = "Other"
+            st.session_state["district_other_text"] = extracted_district
+        else:
+            st.session_state["citizen_district"] = "Not Specified"
+            st.session_state["district_other_text"] = ""
+
+        st.session_state["citizen_occupation"] = extracted.occupation or ""
+        annual_income = extracted.annual_income if extracted.annual_income is not None else 0
+        st.session_state["citizen_income"] = annual_income
+        st.session_state["citizen_income_monthly"] = 0
+        st.session_state["income_mode"] = "yearly"
+
+        query_from_extraction = (extracted.citizen_query or "").strip()
+        query_text = query_from_extraction or raw_text
+        st.session_state["citizen_query"] = query_text
+
+        profile = {
+            "name": extracted.full_name or "Not specified",
+            "age": extracted.age if extracted.age is not None else "Not specified",
+            "district": _resolve_district() or "Not specified",
+            "occupation": extracted.occupation or "Not specified",
+            "annual_family_income": annual_income if annual_income else "Not specified",
+        }
+
+        # Stage 2: RAG evaluation
+        stage2_start = time.perf_counter()
+        pipeline_status.write(_t("status_verifying"))
+        cache_key = _make_cache_key(profile, query_text)
+        eval_cache: dict[str, Any] = st.session_state["eval_cache"]
+
+        if not force_fresh and cache_key in eval_cache:
+            st.session_state["rag_result"] = eval_cache[cache_key]
+            st.session_state["rag_profile"] = profile
+            st.session_state["rag_error"] = None
+            st.session_state["eval_counter"] += 1
+            st.session_state["_cache_hit"] = True
+            stage2_elapsed = time.perf_counter() - stage2_start
+            pipeline_status.write(
+                f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)"
+            )
+        else:
+            try:
+                def _eval_cb(msg: str) -> None:
+                    pipeline_status.write(msg)
+
+                result = evaluate_citizen(
+                    profile,
+                    query_text,
+                    status_callback=_eval_cb,
+                )
+                stage2_elapsed = time.perf_counter() - stage2_start
+                pipeline_status.write(
+                    f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s"
+                )
+
+                st.session_state["rag_result"] = result
+                st.session_state["rag_profile"] = profile
+                st.session_state["rag_error"] = None
+                st.session_state["eval_counter"] += 1
+                st.session_state["_cache_hit"] = False
+                eval_cache[cache_key] = result
+            except Exception as exc:
+                st.session_state["rag_result"] = None
+                st.session_state["rag_error"] = str(exc)
+                pipeline_status.update(
+                    label=_t("status_failed"),
+                    state="error",
+                    expanded=True,
+                )
+                return False
+
+        total_elapsed = time.perf_counter() - pipeline_start
+        pipeline_status.update(
+            label=f"{_t('status_complete')} ({total_elapsed:.1f}s total)",
+            state="complete",
+            expanded=False,
+        )
+        return True
+
+
+def _handle_chat_submission(
+    submission: Any,
+    *,
+    force_fresh: bool = False,
+    rerun_on_success: bool = False,
+) -> None:
+    """Process any combination of PDFs, audio, and text from st.chat_input."""
+    files = list(getattr(submission, "files", None) or [])
+    audio_obj = getattr(submission, "audio", None)
+    audio_bytes: bytes | None = audio_obj.getvalue() if audio_obj is not None else None
+    audio_mime: str = getattr(audio_obj, "type", None) or "audio/wav"
+    raw_text: str = (getattr(submission, "text", None) or "").strip()
+
+    ingested_names: list[str] = []
+    if files:
+        ingested_names = _ingest_pdf_files(files, show_inline_success=False)
+        if ingested_names:
+            st.session_state["_pending_toast"] = " · ".join(
+                _t("pdf_ingest_success").format(filename=fn) for fn in ingested_names
+            )
+
+    if audio_bytes or raw_text:
+        ok = _run_intake_pipeline(
+            audio_bytes=audio_bytes,
+            raw_text=raw_text,
+            audio_mime=audio_mime,
+            force_fresh=force_fresh,
+        )
+        if ok and (rerun_on_success or ingested_names):
+            st.rerun()
+    elif files:
+        # Only PDF(s) were attached — ingest cleanly without a missing-question warning
+        st.rerun()
+
+
+# ── Sidebar & Header ─────────────────────────────────────────────────────────
 
 def _render_sidebar() -> None:
     with st.sidebar:
@@ -860,37 +1272,13 @@ def _render_sidebar() -> None:
             width="stretch",
             disabled=uploaded_pdf is None,
         ):
-            if not store_name:
-                st.error(_t("sidebar_index_missing"), icon=":material/error:")
-            elif uploaded_pdf is not None:
-                filename = Path(uploaded_pdf.name).name
-                PDF_DIR.mkdir(parents=True, exist_ok=True)
-                dest_path = PDF_DIR / filename
-                dest_path.write_bytes(uploaded_pdf.getvalue())
-
-                with st.spinner(_t("sidebar_indexing").format(filename=filename)):
-                    try:
-                        client = get_client()
-                        operation = client.file_search_stores.upload_to_file_search_store(
-                            file=str(dest_path),
-                            file_search_store_name=store_name,
-                            config={"display_name": filename},
-                        )
-                        poll_until_done(client, operation, filename)
-                        updated_files = list(uploaded_files)
-                        if filename not in updated_files:
-                            updated_files.append(filename)
-                        save_config(store_name, updated_files)
-                        st.success(
-                            _t("sidebar_indexed_ok").format(filename=filename),
-                            icon=":material/check_circle:",
-                        )
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(
-                            _t("sidebar_index_fail").format(filename=filename, error=exc),
-                            icon=":material/error:",
-                        )
+            if uploaded_pdf is not None:
+                ingested = _ingest_pdf_files([uploaded_pdf], show_inline_success=True)
+                if ingested:
+                    st.session_state["_pending_toast"] = _t("pdf_ingest_success").format(
+                        filename=ingested[0]
+                    )
+                    st.rerun()
 
         with st.expander(_t("system_info_expander"), expanded=False, icon=":material/settings:"):
             st.caption(_t("sidebar_store_id"))
@@ -900,41 +1288,8 @@ def _render_sidebar() -> None:
             st.info(" -> ".join(FALLBACK_MODELS))
 
 
-# ── Language Switcher ────────────────────────────────────────────────────────
-
-def _render_lang_switcher() -> None:
-    """Top-right English / தமிழ் toggle that preserves form state."""
-    _spacer, _lang_col = st.columns([4, 1])
-    with _lang_col:
-        lang_options = ["English", "தமிழ்"]
-        lang_map = {"English": "en", "தமிழ்": "ta"}
-        reverse_map = {"en": "English", "ta": "தமிழ்"}
-
-        current_code = st.session_state.get("ui_lang", "en")
-        current_display = reverse_map.get(current_code, "English")
-
-        selected = st.segmented_control(
-            "Language",
-            options=lang_options,
-            default=current_display,
-            selection_mode="single",
-            key="_lang_switcher_seg",
-            label_visibility="collapsed",
-        )
-
-        if selected is None:
-            selected = current_display
-
-        new_code = lang_map[selected]
-
-        if new_code != current_code:
-            st.session_state["_prev_ui_lang"] = current_code
-            st.session_state["ui_lang"] = new_code
-            st.rerun()
-
-
 def _render_header_with_lang() -> None:
-    """Render title and English|தமிழ் switcher side-by-side at the page top."""
+    """Render title and English | தமிழ் switcher side-by-side at the page top."""
     title_col, lang_col = st.columns([4.2, 1], vertical_alignment="center")
     with title_col:
         st.title(_t("page_title"), icon=":material/account_balance:")
@@ -967,245 +1322,131 @@ def _render_header_with_lang() -> None:
             st.rerun()
 
 
-# ── Left Column UI helpers ───────────────────────────────────────────────────
+# ── Home State ───────────────────────────────────────────────────────────────
 
-def _render_voice_card(force_fresh: bool) -> None:
-    """Render the primary 'Speak or Ask First' card and handle its CTA button."""
-    card_html = textwrap.dedent(
-        f"""
-        <div class="civic-card" style="
-            background: var(--secondary-background-color, light-dark(#F1F5F4, #182026));
-            border: 1px solid color-mix(in srgb, var(--text-color, currentColor) 14%, transparent);
-            border-left: 4px solid #0F766E;
-            border-radius: 0.625rem;
-            padding: 14px 18px;
-            margin-bottom: 14px;
-            color: var(--text-color, inherit);
-        ">
-            <div style="font-size:1.05rem; font-weight:700; color:#0F766E; color:light-dark(#0F766E, #5EEAD4); margin-bottom:4px;">
-                {html.escape(_t("voice_card_heading"))}
-            </div>
-            <div style="font-size:0.86rem; color:color-mix(in srgb, var(--text-color, currentColor) 68%, transparent); line-height:1.45;">
-                {html.escape(_t("voice_card_subheading"))}
-            </div>
-        </div>
-        """
-    ).strip()
-    st.markdown(card_html, unsafe_allow_html=True)
+def _render_active_schemes_card() -> None:
+    """Render the Active Schemes directory card reflecting all indexed PDFs."""
+    config = load_existing_config() or {}
+    uploaded_files: list[str] = config.get("uploaded_files", [])
+    lang = st.session_state.get("ui_lang", "en")
 
-    # Voice recorder — on_change="ignore" so finishing a recording does NOT
-    # trigger a rerun before the citizen clicks the CTA button.
-    audio_val = st.audio_input(
-        _t("voice_label"),
-        sample_rate=16000,
-        key=f"citizen_audio_{st.session_state['audio_widget_version']}",
-        on_change="ignore",
-    )
-
-    # Single plain-language question box
-    st.text_area(
-        _t("quick_ask_label"),
-        key="quick_ask_text",
-        height=100,
-        placeholder=_t("quick_ask_placeholder"),
-    )
-
-    # Primary CTA + Clear button side-by-side
-    cta_col, clear_col = st.columns([3.2, 1])
-    with cta_col:
-        check_clicked = st.button(
-            _t("btn_check_eligibility"),
-            type="primary",
-            icon=":material/fact_check:",
-            width="stretch",
-            key="btn_check_eligibility",
+    with st.container(border=True):
+        st.markdown(
+            f"#### :material/policy: {_t('active_schemes_heading')} ({len(uploaded_files)})"
         )
-    with clear_col:
-        if st.button(
-            _t("btn_clear"),
-            type="secondary",
-            icon=":material/refresh:",
-            width="stretch",
-            key="btn_clear_citizen",
-        ):
-            _reset_citizen()
-            st.rerun()
+        st.caption(_t("active_schemes_subheading"))
 
-    if check_clicked:
-        _clear_previous_result()
-
-        # Determine input source: prefer audio, fall back to text
-        audio_bytes: bytes | None = None
-        if audio_val is not None:
-            # Use .getvalue() so the buffer never drains on subsequent reruns
-            audio_bytes = audio_val.getvalue()
-
-        raw_text: str = st.session_state.get("quick_ask_text", "").strip()
-
-        if not audio_bytes and not raw_text:
-            st.warning(_t("warn_no_input"), icon=":material/warning:")
+        if not uploaded_files:
+            st.info(_t("no_schemes_home"), icon=":material/info:")
             return
 
-        # Hash-gate extraction so language switches / download clicks never re-trigger it
-        new_hash = _make_intake_hash(audio_bytes, raw_text)
-        last_hash = st.session_state.get("_last_intake_hash", "")
+        active_label = html.escape(_t("scheme_status_active"))
 
-        # ── Single unified st.status for the entire 2-stage pipeline ──────────
-        with st.status(_t("status_running"), expanded=True) as pipeline_status:
-            pipeline_start = time.perf_counter()
+        for idx, fname in enumerate(uploaded_files):
+            info = _get_scheme_display_info(fname)
+            title = info["title_ta"] if lang == "ta" else info["title_en"]
+            dept = info["dept_ta"] if lang == "ta" else info["dept_en"]
+            ask_query = info["ask_ta"] if lang == "ta" else info["ask_en"]
 
-            if new_hash != last_hash:
-                # Stage 1: Extract citizen profile
-                stage1_start = time.perf_counter()
-                pipeline_status.write(_t("status_extracting"))
-                try:
-                    def _ext_cb(msg: str) -> None:
-                        pipeline_status.write(msg)
-
-                    extraction_result = extract_citizen_profile(
-                        audio_bytes=audio_bytes if audio_bytes else None,
-                        audio_mime="audio/wav",
-                        raw_text=raw_text if raw_text else None,
-                        status_callback=_ext_cb,
-                    )
-                    extracted = extraction_result["profile"]
-                    st.session_state["_understood_profile"] = extracted
-                    st.session_state["_last_intake_hash"] = new_hash
-
-                    stage1_elapsed = time.perf_counter() - stage1_start
-                    size_info = ""
-                    if audio_bytes:
-                        size_kb = len(audio_bytes) / 1024
-                        size_info = f" (WAV: {size_kb:.0f} KB)"
-                    pipeline_status.write(f":material/check: Profile extracted in {stage1_elapsed:.1f}s{size_info}")
-
-                except Exception as exc:
-                    st.session_state["rag_error"] = str(exc)
-                    pipeline_status.update(
-                        label=_t("status_failed"),
-                        state="error",
-                        expanded=True,
-                    )
-                    return
-            else:
-                extracted = st.session_state.get("_understood_profile")
-
-            if extracted is None:
-                pipeline_status.update(
-                    label=_t("status_failed"),
-                    state="error",
-                    expanded=True,
-                )
-                return
-
-            # Populate the detailed form from extracted profile — reset unspecified fields
-            # so Priya Dharshini's defaults NEVER bleed into another citizen's evaluation.
-            st.session_state["citizen_name"] = extracted.full_name or ""
-            st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
-            # Map extracted district into the dropdown
-            extracted_district = extracted.district or ""
-            if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
-                st.session_state["citizen_district"] = extracted_district
-                st.session_state["district_other_text"] = ""
-            elif extracted_district:
-                # Non-empty but not in canonical list → park in Other text
-                st.session_state["citizen_district"] = "Other"
-                st.session_state["district_other_text"] = extracted_district
-            else:
-                st.session_state["citizen_district"] = "Not Specified"
-                st.session_state["district_other_text"] = ""
-
-            st.session_state["citizen_occupation"] = extracted.occupation or ""
-            # Always use yearly income from extraction (already annualised by the model)
-            annual_income = extracted.annual_income if extracted.annual_income is not None else 0
-            st.session_state["citizen_income"] = annual_income
-            st.session_state["citizen_income_monthly"] = 0
-            st.session_state["income_mode"] = "yearly"
-
-            # Use citizen_query from extraction; fall back to the typed text
-            query_from_extraction = (extracted.citizen_query or "").strip()
-            query_text = query_from_extraction or raw_text
-
-            # Build the profile dict — use "Not specified" strings for unspecified fields
-            profile = {
-                "name": extracted.full_name or "Not specified",
-                "age": extracted.age if extracted.age is not None else "Not specified",
-                "district": _resolve_district() or "Not specified",
-                "occupation": extracted.occupation or "Not specified",
-                "annual_family_income": annual_income if annual_income else "Not specified",
-            }
-
-            # Stage 2: RAG evaluation
-            stage2_start = time.perf_counter()
-            pipeline_status.write("Verifying scheme rules & policy letters...")
-            cache_key = _make_cache_key(profile, query_text)
-            eval_cache: dict[str, Any] = st.session_state["eval_cache"]
-
-            if not force_fresh and cache_key in eval_cache:
-                st.session_state["rag_result"] = eval_cache[cache_key]
-                st.session_state["rag_profile"] = profile
-                st.session_state["rag_error"] = None
-                st.session_state["eval_counter"] += 1
-                st.session_state["_cache_hit"] = True
-                stage2_elapsed = time.perf_counter() - stage2_start
-                pipeline_status.write(f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s (cached)")
-            else:
-                try:
-                    def _eval_cb(msg: str) -> None:
-                        pipeline_status.write(msg)
-
-                    result = evaluate_citizen(
-                        profile,
-                        query_text,
-                        status_callback=_eval_cb,
-                    )
-                    stage2_elapsed = time.perf_counter() - stage2_start
-                    pipeline_status.write(f":material/check: Scheme rules & letters verified in {stage2_elapsed:.1f}s")
-
-                    st.session_state["rag_result"] = result
-                    st.session_state["rag_profile"] = profile
-                    st.session_state["rag_error"] = None
-                    st.session_state["eval_counter"] += 1
-                    st.session_state["_cache_hit"] = False
-                    eval_cache[cache_key] = result
-
-                except Exception as exc:
-                    st.session_state["rag_result"] = None
-                    st.session_state["rag_error"] = str(exc)
-                    pipeline_status.update(
-                        label=_t("status_failed"),
-                        state="error",
-                        expanded=True,
-                    )
-                    return
-
-            total_elapsed = time.perf_counter() - pipeline_start
-            pipeline_status.update(
-                label=f"{_t('status_complete')} ({total_elapsed:.1f}s total)",
-                state="complete",
-                expanded=False,
+            row_icon, row_info, row_status, row_action = st.columns(
+                [0.45, 5.2, 1.15, 1.3],
+                vertical_alignment="center",
             )
+            with row_icon:
+                st.markdown(info["icon"])
+            with row_info:
+                st.markdown(
+                    f'<div class="civic-scheme-title">{html.escape(title)}</div>'
+                    f'<div class="civic-scheme-dept">{html.escape(dept)} · '
+                    f'<code>{html.escape(fname)}</code></div>',
+                    unsafe_allow_html=True,
+                )
+            with row_status:
+                st.markdown(
+                    f'<span class="civic-active-pill">'
+                    f'<span style="width:6px;height:6px;border-radius:50%;background:currentColor;"></span>'
+                    f'{active_label}</span>',
+                    unsafe_allow_html=True,
+                )
+            with row_action:
+                if st.button(
+                    _t("scheme_ask_btn"),
+                    key=f"scheme_ask_{idx}",
+                    type="secondary",
+                    icon=":material/arrow_forward:",
+                    width="stretch",
+                ):
+                    if _run_intake_pipeline(audio_bytes=None, raw_text=ask_query):
+                        st.rerun()
 
-    # Show the Understood Details strip if extraction has run
-    understood = st.session_state.get("_understood_profile")
-    if understood is not None:
-        _render_understood_strip(understood)
+            if idx < len(uploaded_files) - 1:
+                st.divider()
 
 
-def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
+def _render_home_state() -> None:
+    """Render clean single-column frontier-AI Home State."""
+    lang = st.session_state.get("ui_lang", "en")
+
+    # 1. Unified single input bar inside a crisp bordered Civic Teal container
+    with st.container(border=True):
+        st.markdown(
+            textwrap.dedent(
+                f"""
+                <div class="civic-intake-header">
+                    <div class="civic-intake-title">{html.escape(_t("unified_input_heading"))}</div>
+                    <div class="civic-intake-sub">{html.escape(_t("unified_input_subheading"))}</div>
+                </div>
+                """
+            ).strip(),
+            unsafe_allow_html=True,
+        )
+        submission = st.chat_input(
+            placeholder=_t("unified_input_placeholder"),
+            accept_audio=True,
+            accept_file=True,
+            file_type=["pdf"],
+            key="civic_unified_input",
+        )
+
+    if submission:
+        _handle_chat_submission(submission, force_fresh=False, rerun_on_success=True)
+
+    # 2. Compact "Try asking" row of 4 clickable starter query chips
+    st.caption(f":material/tips_and_updates: **{_t('try_asking_heading')}**")
+    chip_cols = st.columns(4, gap="small")
+    for idx, chip in enumerate(STARTER_CHIPS):
+        label = chip["label_ta"] if lang == "ta" else chip["label_en"]
+        query_text = chip["query_ta"] if lang == "ta" else chip["query_en"]
+        with chip_cols[idx]:
+            if st.button(
+                label,
+                key=f"starter_chip_{idx}",
+                type="secondary",
+                icon=chip["icon"],
+                width="stretch",
+            ):
+                if _run_intake_pipeline(audio_bytes=None, raw_text=query_text):
+                    st.rerun()
+
+    st.write("")
+
+    # 3. Active Schemes directory card
+    _render_active_schemes_card()
+
+
+# ── Results State Components ─────────────────────────────────────────────────
+
+def _render_details_drawer() -> None:
     """Render the collapsible 'Review / Edit Citizen Details' drawer."""
     expanded = st.session_state.get("expand_details", False)
 
     with st.expander(_t("details_expander"), expanded=expanded, icon=":material/edit:"):
         st.caption(_t("form_heading"))
 
-        # Full Name
         st.text_input(_t("label_name"), key="citizen_name")
 
-        # Age
         raw_age = st.session_state.get("citizen_age", 0)
         age_val = int(raw_age) if raw_age else 0
-        # Clamp to valid range for the widget; 0 means unspecified
         age_display = max(0, min(120, age_val))
         if raw_age != age_display:
             st.session_state["citizen_age"] = age_display
@@ -1218,7 +1459,6 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
             help="0 = not specified",
         )
 
-        # 38-district dropdown
         current_district = st.session_state.get("citizen_district", "Not Specified")
         district_idx = _district_selectbox_index(current_district)
         st.selectbox(
@@ -1234,10 +1474,8 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
                 placeholder="e.g. Puducherry",
             )
 
-        # Occupation
         st.text_input(_t("label_occupation"), key="citizen_occupation")
 
-        # Monthly / Yearly income toggle
         income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
         current_mode = st.session_state.get("income_mode", "yearly")
         default_toggle = income_opts[0] if current_mode == "monthly" else income_opts[1]
@@ -1263,7 +1501,6 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
             )
             annual_computed = int(st.session_state.get("citizen_income_monthly", 0)) * 12
             st.caption(_t("income_annual_display").format(amount=annual_computed))
-            # Sync annual field
             st.session_state["citizen_income"] = annual_computed
         else:
             st.number_input(
@@ -1273,7 +1510,6 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
                 key="citizen_income",
             )
 
-        # Citizen Query
         st.text_area(
             _t("label_query"),
             key="citizen_query",
@@ -1281,11 +1517,12 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
             placeholder=_t("placeholder_query"),
         )
 
-        # Force Fresh checkbox
-        force_fresh_inside = st.checkbox(_t("chk_force_fresh"), value=False, key="_force_fresh_drawer")
-        force_fresh_ref[0] = force_fresh_ref[0] or force_fresh_inside
+        force_fresh_inside = st.checkbox(
+            _t("chk_force_fresh"),
+            value=False,
+            key="_force_fresh_drawer",
+        )
 
-        # Secondary Re-check button
         if st.button(
             _t("btn_analyze"),
             type="secondary",
@@ -1310,32 +1547,42 @@ def _render_details_drawer(force_fresh_ref: list[bool]) -> None:
                 _run_evaluation(profile, query_text, force_fresh_inside)
 
 
-def main() -> None:
-    _init_session_state()
-    _inject_civic_styles()
+def _render_results_state() -> None:
+    """Render the 2-column Results Dashboard when an active verdict or error exists."""
+    left_col, right_col = st.columns([1, 1.45], gap="large")
 
-    _render_header_with_lang()
+    # ── Left Column: Follow-up Bar, Reset, Understood Details, Editable Drawer
+    with left_col:
+        with st.container(border=True):
+            submission = st.chat_input(
+                placeholder=_t("followup_input_placeholder"),
+                accept_audio=True,
+                accept_file=True,
+                file_type=["pdf"],
+                key="civic_unified_input",
+            )
 
-    _render_sidebar()
+        if submission:
+            _handle_chat_submission(submission, force_fresh=False, rerun_on_success=False)
 
-    col_left, col_right = st.columns([1, 1.35], gap="large")
+        if st.button(
+            _t("btn_new_check"),
+            type="secondary",
+            icon=":material/refresh:",
+            width="stretch",
+            key="btn_new_check",
+        ):
+            _reset_citizen()
+            st.rerun()
 
-    # ── Left Column ───────────────────────────────────────────────────────────
-    with col_left:
-        # Mutable container so the drawer button can share the force-fresh flag
-        force_fresh_ref: list[bool] = [False]
+        understood = st.session_state.get("_understood_profile")
+        if understood is not None:
+            _render_understood_strip(understood)
 
-        # 1. Primary "Speak or Ask First" card
-        _render_voice_card(force_fresh=False)
-
-        # 2. Collapsible "Review / Edit Citizen Details" drawer
-        _render_details_drawer(force_fresh_ref)
-
-        # Inject Google Fonts Noto Sans Tamil link without adding top layout spacing
-        _inject_tamil_font_link()
+        _render_details_drawer()
 
     # ── Right Column: Grounded Decision & Automated Workflow ──────────────────
-    with col_right:
+    with right_col:
         st.subheader(_t("right_heading"), icon=":material/verified_user:")
 
         stored_error = st.session_state.get("rag_error")
@@ -1345,12 +1592,9 @@ def main() -> None:
 
         result = st.session_state.get("rag_result")
         saved_profile = st.session_state.get("rag_profile") or {}
-
         if not result:
-            st.info(_t("idle_banner"), icon=":material/info:")
             return
 
-        # Cache-hit badge
         if st.session_state.get("_cache_hit"):
             st.badge(_t("cache_badge"), icon=":material/bolt:", color="primary")
 
@@ -1387,7 +1631,7 @@ def main() -> None:
         with tab_second:
             st.write(exp_tabs[1][1])
 
-        # On-Demand Voice-Out ("Listen in English / தமிழில் கேளுங்கள்")
+        # On-Demand Voice-Out ("தமிழில் ஒலிவடிவில் கேளுங்கள்" / "Listen in English")
         tts_just_clicked = False
         with st.container(horizontal=True):
             if st.button(_t("btn_listen_ta"), icon=":material/volume_up:", key="btn_listen_ta"):
@@ -1452,7 +1696,6 @@ def main() -> None:
         if verdict != "NOT_IN_DOCUMENT" and (letter_en or letter_ta):
             st.markdown(f"#### :material/description: {_t('letters_heading')}")
 
-            # Tamil-first tab ordering when ui_lang == "ta"
             if lang == "ta":
                 letter_tabs = [
                     (_t("tab_ta_letter"), _t("subject_label_ta"), assessment.get("letter_subject_ta"), letter_ta),
@@ -1512,6 +1755,43 @@ def main() -> None:
                     on_click="ignore",
                     width="stretch",
                 )
+
+
+def main() -> None:
+    _init_session_state()
+    _inject_civic_styles()
+
+    pending_toast = st.session_state.pop("_pending_toast", None)
+    if pending_toast:
+        st.toast(pending_toast, icon=":material/check_circle:")
+
+    _render_header_with_lang()
+    _render_sidebar()
+
+    # Execute sidebar one-click demo preset if queued
+    if st.session_state.pop("_pending_preset_run", False):
+        query_text = st.session_state.get("citizen_query", "").strip()
+        if query_text:
+            profile = {
+                "name": st.session_state["citizen_name"].strip() or "Not specified",
+                "age": int(st.session_state["citizen_age"]) or "Not specified",
+                "district": _resolve_district() or "Not specified",
+                "occupation": st.session_state["citizen_occupation"].strip() or "Not specified",
+                "annual_family_income": _resolve_annual_income() or "Not specified",
+            }
+            _run_evaluation(profile, query_text, force_fresh=False)
+
+    has_active_verdict = (
+        st.session_state.get("rag_result") is not None
+        or st.session_state.get("rag_error") is not None
+    )
+
+    if has_active_verdict:
+        _render_results_state()
+    else:
+        _render_home_state()
+
+    _inject_tamil_font_link()
 
 
 if __name__ == "__main__":
