@@ -22,6 +22,7 @@ Two-state frontier-AI civic workspace:
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import html
 import io
@@ -36,7 +37,13 @@ from gtts import gTTS
 import streamlit as st
 
 from doc_generator import build_letter_docx
-from ingest import PDF_DIR, load_existing_config, poll_until_done, save_config
+from ingest import (
+    PDF_DIR,
+    extract_scheme_metadata,
+    load_existing_config,
+    poll_until_done,
+    save_config,
+)
 from rag_engine import FALLBACK_MODELS, evaluate_citizen, extract_citizen_profile, get_client
 
 st.set_page_config(
@@ -86,6 +93,10 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "active_schemes_heading": "Active Schemes",
         "active_schemes_subheading": "Verified policy guidelines currently indexed in the knowledge base",
         "scheme_status_active": "Active",
+        "scheme_status_indexed": "Indexed",
+        "scheme_status_closed": "Closed",
+        "closed_schemes_heading": "Closed / Archived Schemes",
+        "closed_schemes_subheading": "Expired or past-deadline policy documents kept for reference",
         "scheme_ask_btn": "Ask",
         "no_schemes_home": (
             "No scheme PDFs indexed yet. Attach a PDF in the bar above "
@@ -93,6 +104,20 @@ UI_TEXT: dict[str, dict[str, str]] = {
         ),
         "btn_new_check": "New Check",
         "pdf_ingest_success": "Indexed '{filename}' into Knowledge Base.",
+        # Top-bar Profile & Dialogs
+        "profile_btn_empty": "My Profile",
+        "profile_modal_title": "Citizen Profile",
+        "profile_modal_subtitle": "Save your details once to reuse across any scheme check.",
+        "btn_save_profile": "Save Profile",
+        "btn_save_recheck": "Save & Re-check",
+        "btn_clear_profile": "Clear Profile",
+        "profile_saved_toast": "Citizen profile saved.",
+        "profile_cleared_toast": "Citizen profile cleared.",
+        "scheme_modal_title": "Check Eligibility — {scheme_title}",
+        "scheme_modal_hint": "Enter your details below so CivicRAG can verify eligibility rules accurately.",
+        "btn_check_eligibility": "Check Eligibility",
+        "age_help_text": "0 = not specified",
+        "district_other_placeholder": "e.g. Puducherry",
         # Understood Details strip
         "understood_heading": "Understood Details",
         "understood_transcript": "Heard",
@@ -199,6 +224,10 @@ UI_TEXT: dict[str, dict[str, str]] = {
         "active_schemes_heading": "செயலில் உள்ள திட்டங்கள்",
         "active_schemes_subheading": "அறிவுத் தளத்தில் தற்போது பதிவாகியுள்ள அதிகாரப்பூர்வ திட்ட வழிகாட்டிகள்",
         "scheme_status_active": "செயலில்",
+        "scheme_status_indexed": "பதிவானது",
+        "scheme_status_closed": "முடிவடைந்தது",
+        "closed_schemes_heading": "முடிவடைந்த / காப்பகத் திட்டங்கள்",
+        "closed_schemes_subheading": "காலாவதியான அல்லது காலக்கெடு முடிந்த திட்ட ஆவணங்கள் (குறிப்புக்காக)",
         "scheme_ask_btn": "கேள்வி கேளுங்கள்",
         "no_schemes_home": (
             "திட்ட PDFகள் இன்னும் பதிவாகவில்லை. மேலே உள்ள உள்ளீட்டில் PDF இணைக்கவும் "
@@ -206,6 +235,20 @@ UI_TEXT: dict[str, dict[str, str]] = {
         ),
         "btn_new_check": "புதிய சரிபார்ப்பு",
         "pdf_ingest_success": "'{filename}' அறிவுத் தளத்தில் பதிவு செய்யப்பட்டது.",
+        # Top-bar Profile & Dialogs
+        "profile_btn_empty": "என் விவரம்",
+        "profile_modal_title": "குடிமகன் விவரம்",
+        "profile_modal_subtitle": "எந்த திட்ட சரிபார்ப்பிலும் பயன்படுத்த உங்கள் விவரங்களை ஒருமுறை சேமிக்கவும்.",
+        "btn_save_profile": "விவரங்களைச் சேமி",
+        "btn_save_recheck": "சேமித்து மீண்டும் சரிபார்",
+        "btn_clear_profile": "விவரங்களை அழி",
+        "profile_saved_toast": "குடிமகன் விவரம் சேமிக்கப்பட்டது.",
+        "profile_cleared_toast": "குடிமகன் விவரம் அழிக்கப்பட்டது.",
+        "scheme_modal_title": "தகுதி சரிபார்ப்பு — {scheme_title}",
+        "scheme_modal_hint": "CivicRAG தகுதி விதிகளைத் துல்லியமாகச் சரிபார்க்க உங்கள் விவரங்களைக் கீழே உள்ளிடவும்.",
+        "btn_check_eligibility": "தகுதியை சரிபார்க்கவும்",
+        "age_help_text": "0 = குறிப்பிடப்படவில்லை",
+        "district_other_placeholder": "எ.கா. புதுச்சேரி",
         # Understood Details strip
         "understood_heading": "புரிந்த விவரங்கள்",
         "understood_transcript": "கேட்டது",
@@ -385,20 +428,80 @@ SCHEME_METADATA_MAP: dict[str, dict[str, str]] = {
 }
 
 
-def _get_scheme_display_info(filename: str) -> dict[str, str]:
-    """Map an indexed PDF filename to bilingual display metadata."""
-    if filename in SCHEME_METADATA_MAP:
-        return SCHEME_METADATA_MAP[filename]
+def _resolve_scheme_status(valid_until: Any, raw_status: str | None, default_status: str) -> str:
+    """Resolve effective status ('active', 'closed', or 'indexed') from metadata & date."""
+    if isinstance(valid_until, str):
+        val = valid_until.strip()
+        if val.lower() == "ongoing":
+            return "active"
+        if val:
+            try:
+                parsed_date = datetime.date.fromisoformat(val[:10])
+                return "closed" if parsed_date < datetime.date.today() else "active"
+            except ValueError:
+                pass
+    norm_status = (raw_status or "").strip().lower()
+    if norm_status in ("active", "closed", "indexed"):
+        return norm_status
+    return default_status
 
-    clean_stem = Path(filename).stem.replace("_", " ").replace("-", " ").strip()
+
+def _get_scheme_display_info(
+    filename: str,
+    stored_metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Merge curated SCHEME_METADATA_MAP with store_config.json scheme_metadata."""
+    stored_entry = (stored_metadata or {}).get(filename) or {}
+    clean_stem = Path(filename).stem.replace("_", " ").replace("-", " ").strip() or filename
+
+    if filename in SCHEME_METADATA_MAP:
+        base = dict(SCHEME_METADATA_MAP[filename])
+        status = _resolve_scheme_status(
+            stored_entry.get("valid_until"),
+            stored_entry.get("status"),
+            default_status="active",
+        )
+        base["status"] = status
+        base["valid_until"] = stored_entry.get("valid_until")
+        return base
+
+    if stored_entry:
+        title_en = str(stored_entry.get("title_en") or "").strip() or clean_stem
+        title_ta = str(stored_entry.get("title_ta") or "").strip() or title_en
+        dept_en = str(
+            stored_entry.get("department_en") or stored_entry.get("dept_en") or ""
+        ).strip() or "Indexed Policy · Custom PDF"
+        dept_ta = str(
+            stored_entry.get("department_ta") or stored_entry.get("dept_ta") or ""
+        ).strip() or "பதிவான கொள்கை · புதிய PDF"
+        valid_until = stored_entry.get("valid_until")
+        status = _resolve_scheme_status(
+            valid_until,
+            stored_entry.get("status"),
+            default_status="indexed",
+        )
+        return {
+            "title_en": title_en,
+            "title_ta": title_ta,
+            "dept_en": dept_en,
+            "dept_ta": dept_ta,
+            "icon": ":material/description:",
+            "ask_en": f"Summarize the eligibility criteria and required documents in {title_en}.",
+            "ask_ta": f"{title_ta} திட்டத்தின் தகுதி விதிகள் மற்றும் தேவையான ஆவணங்களை விளக்கவும்.",
+            "status": status,
+            "valid_until": valid_until,
+        }
+
     return {
-        "title_en": clean_stem or filename,
-        "title_ta": clean_stem or filename,
+        "title_en": clean_stem,
+        "title_ta": clean_stem,
         "dept_en": "Indexed Policy · Custom PDF",
         "dept_ta": "பதிவான கொள்கை · புதிய PDF",
         "icon": ":material/description:",
-        "ask_en": f"Summarize the eligibility criteria and required documents in {clean_stem or filename}.",
-        "ask_ta": f"{clean_stem or filename} திட்டத்தின் தகுதி விதிகள் மற்றும் தேவையான ஆவணங்களை விளக்கவும்.",
+        "ask_en": f"Summarize the eligibility criteria and required documents in {clean_stem}.",
+        "ask_ta": f"{clean_stem} திட்டத்தின் தகுதி விதிகள் மற்றும் தேவையான ஆவணங்களை விளக்கவும்.",
+        "status": "indexed",
+        "valid_until": None,
     }
 
 
@@ -575,7 +678,7 @@ def _inject_civic_styles() -> None:
             .civic-intake-header {
                 border-left: 4px solid #0F766E;
                 padding-left: 12px;
-                margin-bottom: 10px;
+                margin-bottom: 14px;
             }
             .civic-intake-title {
                 font-size: 1.08rem;
@@ -587,6 +690,7 @@ def _inject_civic_styles() -> None:
                 font-size: 0.87rem;
                 color: color-mix(in srgb, var(--text-color, currentColor) 70%, transparent);
                 line-height: 1.45;
+                margin-bottom: 14px;
             }
             .civic-active-pill {
                 display: inline-flex;
@@ -595,6 +699,32 @@ def _inject_civic_styles() -> None:
                 background: light-dark(#DCFCE7, rgba(34, 197, 94, 0.16));
                 color: light-dark(#15803D, #4ADE80);
                 border: 1px solid light-dark(#BBF7D0, rgba(74, 222, 128, 0.28));
+                border-radius: 999px;
+                padding: 2px 10px;
+                font-size: 0.74rem;
+                font-weight: 600;
+                white-space: nowrap;
+            }
+            .civic-indexed-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                background: light-dark(#F1F5F9, rgba(148, 163, 184, 0.14));
+                color: light-dark(#475569, #CBD5E1);
+                border: 1px solid light-dark(#CBD5E1, rgba(148, 163, 184, 0.28));
+                border-radius: 999px;
+                padding: 2px 10px;
+                font-size: 0.74rem;
+                font-weight: 600;
+                white-space: nowrap;
+            }
+            .civic-closed-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                background: light-dark(#F3F4F6, rgba(107, 114, 128, 0.16));
+                color: light-dark(#6B7280, #9CA3AF);
+                border: 1px solid light-dark(#D1D5DB, rgba(156, 163, 175, 0.25));
                 border-radius: 999px;
                 padding: 2px 10px;
                 font-size: 0.74rem;
@@ -614,10 +744,37 @@ def _inject_civic_styles() -> None:
             }
             [data-testid="stChatInput"] {
                 border-color: light-dark(rgba(15, 118, 110, 0.35), rgba(94, 234, 212, 0.28)) !important;
+                box-shadow: none !important;
             }
-            [data-testid="stChatInput"]:focus-within {
+            [data-testid="stChatInput"]:has(textarea:focus) {
                 border-color: light-dark(#0F766E, #5EEAD4) !important;
                 box-shadow: 0 0 0 1px light-dark(#0F766E, #5EEAD4) !important;
+            }
+            [data-testid="stChatInput"] [data-testid="stChatInputFileUploadButton"] button,
+            [data-testid="stChatInput"] button[aria-label*="file" i],
+            [data-testid="stChatInput"] button[aria-label*="upload" i],
+            [data-testid="stChatInput"] button[aria-label*="attach" i],
+            [data-testid="stChatInput"] button {
+                width: 32px !important;
+                height: 32px !important;
+                min-width: 32px !important;
+                min-height: 32px !important;
+                padding: 0 !important;
+                border-radius: 50% !important;
+                display: inline-flex !important;
+                align-items: center !important;
+                justify-content: center !important;
+            }
+            [data-testid="stChatInput"] [data-testid="stChatInputFileUploadButton"] button:focus,
+            [data-testid="stChatInput"] [data-testid="stChatInputFileUploadButton"] button:focus-visible,
+            [data-testid="stChatInput"] [data-testid="stChatInputFileUploadButton"] button:active,
+            [data-testid="stChatInput"] button:focus,
+            [data-testid="stChatInput"] button:focus-visible,
+            [data-testid="stChatInput"] button:active {
+                outline: none !important;
+                border-radius: 50% !important;
+                box-shadow: 0 0 0 2px light-dark(#0F766E, #5EEAD4) !important;
+                background-color: light-dark(rgba(15, 118, 110, 0.08), rgba(94, 234, 212, 0.12)) !important;
             }
         </style>
         """
@@ -641,6 +798,13 @@ def _init_session_state() -> None:
         "citizen_occupation": "",
         "citizen_income": 0,
         "citizen_query": "",
+        # Canonical profile aliases kept in sync across modals & drawer
+        "full_name": "",
+        "age": 0,
+        "district": "Not Specified",
+        "district_other": "",
+        "occupation": "",
+        "income_value": 0,
         # RAG results
         "rag_result": None,
         "rag_profile": None,
@@ -656,7 +820,10 @@ def _init_session_state() -> None:
         "_last_intake_hash": "",
         "_understood_profile": None,
         "_pending_preset_run": False,
+        "_pending_profile_recheck": False,
+        "_pending_scheme_ask_query": None,
         "_pending_toast": None,
+        "_dialog_opened_this_run": False,
         # Details drawer state
         "expand_details": False,
         # Income mode: "yearly" or "monthly"
@@ -672,6 +839,144 @@ def _init_session_state() -> None:
             st.session_state[key] = val
 
 
+def _seed_prefix_from_canonical(key_prefix: str) -> None:
+    """Seed widget keys for `key_prefix` from canonical session_state fields."""
+    st.session_state[f"{key_prefix}full_name"] = st.session_state.get("citizen_name", "")
+    raw_age = int(st.session_state.get("citizen_age", 0) or 0)
+    st.session_state[f"{key_prefix}age"] = max(0, min(120, raw_age))
+
+    cur_district = st.session_state.get("citizen_district", "Not Specified")
+    district_idx = _district_selectbox_index(cur_district)
+    st.session_state[f"{key_prefix}district"] = _DISTRICT_OPTIONS[district_idx]
+    st.session_state[f"{key_prefix}district_other"] = st.session_state.get("district_other_text", "")
+    st.session_state[f"{key_prefix}occupation"] = st.session_state.get("citizen_occupation", "")
+
+    mode = st.session_state.get("income_mode", "yearly")
+    st.session_state[f"{key_prefix}_income_mode_val"] = mode
+    income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
+    st.session_state[f"{key_prefix}_income_toggle"] = (
+        income_opts[0] if mode == "monthly" else income_opts[1]
+    )
+
+    annual_val = int(st.session_state.get("citizen_income", 0) or 0)
+    monthly_val = int(st.session_state.get("citizen_income_monthly", 0) or 0)
+    if mode == "monthly" and monthly_val == 0 and annual_val > 0:
+        monthly_val = annual_val // 12
+    st.session_state[f"{key_prefix}income_monthly"] = monthly_val
+    st.session_state[f"{key_prefix}income_yearly"] = annual_val
+
+
+def _save_profile_dict(profile_vals: dict[str, Any]) -> None:
+    """Persist profile form values to canonical session_state and sync the drawer."""
+    full_name = str(profile_vals.get("full_name") or "")
+    age = max(0, min(120, int(profile_vals.get("age") or 0)))
+    district = str(profile_vals.get("district") or "Not Specified")
+    district_other = str(profile_vals.get("district_other") or "")
+    occupation = str(profile_vals.get("occupation") or "")
+    income_mode = "monthly" if profile_vals.get("income_mode") == "monthly" else "yearly"
+    income_value = max(0, int(profile_vals.get("income_value") or 0))
+    annual_income = income_value * 12 if income_mode == "monthly" else income_value
+    monthly_income = income_value if income_mode == "monthly" else 0
+
+    st.session_state["citizen_name"] = full_name
+    st.session_state["citizen_age"] = age
+    st.session_state["citizen_district"] = district
+    st.session_state["district_other_text"] = district_other
+    st.session_state["citizen_occupation"] = occupation
+    st.session_state["income_mode"] = income_mode
+    st.session_state["citizen_income"] = annual_income
+    st.session_state["citizen_income_monthly"] = monthly_income
+
+    # Canonical aliases
+    st.session_state["full_name"] = full_name
+    st.session_state["age"] = age
+    st.session_state["district"] = district
+    st.session_state["district_other"] = district_other
+    st.session_state["occupation"] = occupation
+    st.session_state["income_value"] = income_value
+
+    _seed_prefix_from_canonical("drawer_")
+
+
+def _clear_profile_fields() -> None:
+    """Reset saved citizen profile fields across canonical state, drawer, and modals."""
+    _save_profile_dict(
+        {
+            "full_name": "",
+            "age": 0,
+            "district": "Not Specified",
+            "district_other": "",
+            "occupation": "",
+            "income_mode": "yearly",
+            "income_value": 0,
+        }
+    )
+    _seed_prefix_from_canonical("profile_modal_")
+    _seed_prefix_from_canonical("scheme_modal_")
+
+
+def _has_citizen_profile() -> bool:
+    """Return True when occupation is non-empty OR age > 0 OR income_value > 0."""
+    occupation = (st.session_state.get("citizen_occupation") or "").strip()
+    age = int(st.session_state.get("citizen_age") or 0)
+    income_value = _resolve_annual_income()
+    return bool(occupation or age > 0 or income_value > 0)
+
+
+def _build_profile_payload() -> dict[str, Any]:
+    """Build the normalized citizen profile dictionary for evaluate_citizen()."""
+    annual_income = _resolve_annual_income()
+    district = _resolve_district()
+    return {
+        "name": st.session_state.get("citizen_name", "").strip() or "Not specified",
+        "age": int(st.session_state.get("citizen_age") or 0) or "Not specified",
+        "district": district or "Not specified",
+        "occupation": st.session_state.get("citizen_occupation", "").strip() or "Not specified",
+        "annual_family_income": annual_income if annual_income else "Not specified",
+    }
+
+
+def _format_profile_chip() -> tuple[str, str]:
+    """Return (label, icon) for the Top-Bar Citizen Profile pill button."""
+    name = (st.session_state.get("citizen_name") or "").strip()
+    age = int(st.session_state.get("citizen_age") or 0)
+    district = _resolve_district()
+    occupation = (st.session_state.get("citizen_occupation") or "").strip()
+    annual_income = _resolve_annual_income()
+
+    is_populated = bool(name or age > 0 or district != "Not Specified" or occupation or annual_income > 0)
+    if not is_populated:
+        return _t("profile_btn_empty"), ":material/person:"
+
+    parts: list[str] = []
+    if name:
+        first_token = name.split()[0]
+        parts.append(first_token[:12] + ("…" if len(first_token) > 12 else ""))
+    elif occupation:
+        parts.append(occupation[:12] + ("…" if len(occupation) > 12 else ""))
+    elif age > 0:
+        parts.append(f"{age}y")
+
+    if district and district != "Not Specified":
+        short_dist = district.split(",")[0].strip()
+        parts.append(short_dist[:12] + ("…" if len(short_dist) > 12 else ""))
+
+    if annual_income > 0:
+        if annual_income >= 100000:
+            lakhs = annual_income / 100000
+            lakh_str = f"{int(lakhs)}" if lakhs.is_integer() else f"{lakhs:.1f}"
+            parts.append(f"₹{lakh_str}L")
+        elif annual_income >= 1000:
+            parts.append(f"₹{annual_income // 1000}K")
+        else:
+            parts.append(f"₹{annual_income}")
+
+    summary = " · ".join(parts)
+    if len(summary) > 28:
+        summary = summary[:27] + "…"
+    return summary or _t("profile_btn_empty"), ":material/person_check:"
+
+
 def _clear_previous_result() -> None:
     """Immediately clear stale result and error."""
     st.session_state["rag_result"] = None
@@ -683,36 +988,39 @@ def _clear_previous_result() -> None:
 def _reset_citizen() -> None:
     """Full reset back to Home State: wipe form, verdict, and understood strip."""
     _clear_previous_result()
-    st.session_state["citizen_name"] = ""
-    st.session_state["citizen_age"] = 0
-    st.session_state["citizen_district"] = "Not Specified"
-    st.session_state["district_other_text"] = ""
-    st.session_state["citizen_occupation"] = ""
-    st.session_state["citizen_income"] = 0
-    st.session_state["citizen_income_monthly"] = 0
-    st.session_state["income_mode"] = "yearly"
+    _clear_profile_fields()
     st.session_state["citizen_query"] = ""
     st.session_state["expand_details"] = False
     st.session_state["_understood_profile"] = None
     st.session_state["_last_intake_hash"] = ""
     st.session_state["_pending_preset_run"] = False
+    st.session_state["_pending_profile_recheck"] = False
+    st.session_state["_pending_scheme_ask_query"] = None
 
 
 def _apply_preset(preset: dict[str, Any]) -> None:
     """Populate profile fields from a sidebar demo preset and queue evaluation."""
     _clear_previous_result()
-    st.session_state["citizen_name"] = preset["name"]
-    st.session_state["citizen_age"] = preset["age"]
-    st.session_state["citizen_district"] = preset["district"]
-    st.session_state["citizen_occupation"] = preset["occupation"]
-    st.session_state["citizen_income"] = preset["income"]
-    st.session_state["citizen_query"] = preset["query"]
-    st.session_state["income_mode"] = "yearly"
-    st.session_state["citizen_income_monthly"] = 0
-    if preset["district"] in _DISTRICT_OPTIONS:
-        st.session_state["district_other_text"] = ""
+    preset_district = preset["district"]
+    if preset_district in _DISTRICT_OPTIONS:
+        sel_district = preset_district
+        other_text = ""
     else:
-        st.session_state["district_other_text"] = preset["district"]
+        sel_district = "Other"
+        other_text = preset_district
+
+    _save_profile_dict(
+        {
+            "full_name": preset["name"],
+            "age": preset["age"],
+            "district": sel_district,
+            "district_other": other_text,
+            "occupation": preset["occupation"],
+            "income_mode": "yearly",
+            "income_value": preset["income"],
+        }
+    )
+    st.session_state["citizen_query"] = preset["query"]
     st.session_state["expand_details"] = True
     st.session_state["_understood_profile"] = None
     st.session_state["_last_intake_hash"] = ""
@@ -957,6 +1265,7 @@ def _ingest_pdf_files(pdf_files: list[Any], *, show_inline_success: bool = False
     config = load_existing_config() or {}
     store_name = config.get("file_search_store_name", "")
     uploaded_files: list[str] = list(config.get("uploaded_files", []))
+    scheme_metadata: dict[str, dict[str, Any]] = dict(config.get("scheme_metadata") or {})
 
     if not store_name:
         st.error(_t("sidebar_index_missing"), icon=":material/error:")
@@ -981,7 +1290,8 @@ def _ingest_pdf_files(pdf_files: list[Any], *, show_inline_success: bool = False
                 poll_until_done(client, operation, filename)
                 if filename not in uploaded_files:
                     uploaded_files.append(filename)
-                save_config(store_name, uploaded_files)
+                scheme_metadata[filename] = extract_scheme_metadata(str(dest_path), client=client)
+                save_config(store_name, uploaded_files, scheme_metadata)
                 ingested.append(filename)
                 if show_inline_success:
                     st.success(
@@ -1106,26 +1416,30 @@ def _run_intake_pipeline(
             )
             return False
 
-        # Populate editable drawer fields from extracted profile cleanly
-        st.session_state["citizen_name"] = extracted.full_name or ""
-        st.session_state["citizen_age"] = extracted.age if extracted.age is not None else 0
-
+        # Populate canonical & drawer fields from extracted profile cleanly
         extracted_district = extracted.district or ""
         if extracted_district in _DISTRICT_OPTIONS and extracted_district != "Not Specified":
-            st.session_state["citizen_district"] = extracted_district
-            st.session_state["district_other_text"] = ""
+            sel_district = extracted_district
+            other_text = ""
         elif extracted_district:
-            st.session_state["citizen_district"] = "Other"
-            st.session_state["district_other_text"] = extracted_district
+            sel_district = "Other"
+            other_text = extracted_district
         else:
-            st.session_state["citizen_district"] = "Not Specified"
-            st.session_state["district_other_text"] = ""
+            sel_district = "Not Specified"
+            other_text = ""
 
-        st.session_state["citizen_occupation"] = extracted.occupation or ""
         annual_income = extracted.annual_income if extracted.annual_income is not None else 0
-        st.session_state["citizen_income"] = annual_income
-        st.session_state["citizen_income_monthly"] = 0
-        st.session_state["income_mode"] = "yearly"
+        _save_profile_dict(
+            {
+                "full_name": extracted.full_name or "",
+                "age": extracted.age if extracted.age is not None else 0,
+                "district": sel_district,
+                "district_other": other_text,
+                "occupation": extracted.occupation or "",
+                "income_mode": "yearly",
+                "income_value": annual_income,
+            }
+        )
 
         query_from_extraction = (extracted.citizen_query or "").strip()
         query_text = query_from_extraction or raw_text
@@ -1288,12 +1602,216 @@ def _render_sidebar() -> None:
             st.info(" -> ".join(FALLBACK_MODELS))
 
 
+def _render_citizen_profile_fields(key_prefix: str) -> dict[str, Any]:
+    """Render the shared 5-field citizen profile form and return current values."""
+    if f"{key_prefix}full_name" not in st.session_state:
+        _seed_prefix_from_canonical(key_prefix)
+
+    full_name = st.text_input(_t("label_name"), key=f"{key_prefix}full_name")
+
+    raw_age = int(st.session_state.get(f"{key_prefix}age", 0) or 0)
+    clamped_age = max(0, min(120, raw_age))
+    if raw_age != clamped_age:
+        st.session_state[f"{key_prefix}age"] = clamped_age
+    age = int(
+        st.number_input(
+            _t("label_age"),
+            min_value=0,
+            max_value=120,
+            step=1,
+            key=f"{key_prefix}age",
+            help=_t("age_help_text"),
+        )
+    )
+
+    if st.session_state.get(f"{key_prefix}district") not in _DISTRICT_OPTIONS:
+        st.session_state[f"{key_prefix}district"] = "Not Specified"
+    district = st.selectbox(
+        _t("label_district"),
+        options=_DISTRICT_OPTIONS,
+        key=f"{key_prefix}district",
+    )
+    district_other = ""
+    if district == "Other":
+        district_other = st.text_input(
+            _t("label_district_other"),
+            key=f"{key_prefix}district_other",
+            placeholder=_t("district_other_placeholder"),
+        )
+
+    occupation = st.text_input(_t("label_occupation"), key=f"{key_prefix}occupation")
+
+    income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
+    prev_mode = st.session_state.get(f"{key_prefix}_income_mode_val", "yearly")
+    toggle_key = f"{key_prefix}_income_toggle"
+    if st.session_state.get(toggle_key) not in income_opts:
+        st.session_state[toggle_key] = (
+            income_opts[0] if prev_mode == "monthly" else income_opts[1]
+        )
+
+    selected_mode = st.segmented_control(
+        _t("label_income"),
+        options=income_opts,
+        selection_mode="single",
+        key=toggle_key,
+        label_visibility="collapsed",
+    )
+    if selected_mode is None:
+        selected_mode = income_opts[0] if prev_mode == "monthly" else income_opts[1]
+
+    income_mode = "monthly" if selected_mode == income_opts[0] else "yearly"
+    if income_mode != prev_mode:
+        if income_mode == "monthly":
+            yr_val = int(st.session_state.get(f"{key_prefix}income_yearly", 0) or 0)
+            if yr_val > 0 and int(st.session_state.get(f"{key_prefix}income_monthly", 0) or 0) == 0:
+                st.session_state[f"{key_prefix}income_monthly"] = yr_val // 12
+        else:
+            mo_val = int(st.session_state.get(f"{key_prefix}income_monthly", 0) or 0)
+            if mo_val > 0:
+                st.session_state[f"{key_prefix}income_yearly"] = mo_val * 12
+        st.session_state[f"{key_prefix}_income_mode_val"] = income_mode
+
+    if income_mode == "monthly":
+        income_value = int(
+            st.number_input(
+                _t("income_toggle_monthly"),
+                min_value=0,
+                step=1000,
+                key=f"{key_prefix}income_monthly",
+            )
+        )
+        annual_computed = income_value * 12
+        st.caption(_t("income_annual_display").format(amount=annual_computed))
+    else:
+        income_value = int(
+            st.number_input(
+                _t("label_income"),
+                min_value=0,
+                step=10000,
+                key=f"{key_prefix}income_yearly",
+            )
+        )
+
+    return {
+        "full_name": full_name,
+        "age": age,
+        "district": district,
+        "district_other": district_other,
+        "occupation": occupation,
+        "income_mode": income_mode,
+        "income_value": income_value,
+    }
+
+
+def _open_profile_dialog() -> None:
+    """Open the Top-Bar Citizen Profile modal editor."""
+    @st.dialog(_t("profile_modal_title"))
+    def _profile_dialog() -> None:
+        st.caption(_t("profile_modal_subtitle"))
+        profile_vals = _render_citizen_profile_fields(key_prefix="profile_modal_")
+
+        has_active_verdict = (
+            st.session_state.get("rag_result") is not None
+            or st.session_state.get("rag_error") is not None
+        )
+
+        if has_active_verdict:
+            c1, c2 = st.columns(2, gap="small")
+            with c1:
+                if st.button(
+                    _t("btn_save_recheck"),
+                    type="primary",
+                    icon=":material/refresh:",
+                    width="stretch",
+                    key="profile_modal_save_recheck",
+                ):
+                    _save_profile_dict(profile_vals)
+                    st.session_state["_pending_profile_recheck"] = True
+                    st.session_state["_pending_toast"] = _t("profile_saved_toast")
+                    st.rerun()
+            with c2:
+                if st.button(
+                    _t("btn_save_profile"),
+                    type="secondary",
+                    icon=":material/save:",
+                    width="stretch",
+                    key="profile_modal_save",
+                ):
+                    _save_profile_dict(profile_vals)
+                    st.session_state["_pending_toast"] = _t("profile_saved_toast")
+                    st.rerun()
+        else:
+            if st.button(
+                _t("btn_save_profile"),
+                type="primary",
+                icon=":material/save:",
+                width="stretch",
+                key="profile_modal_save",
+            ):
+                _save_profile_dict(profile_vals)
+                st.session_state["_pending_toast"] = _t("profile_saved_toast")
+                st.rerun()
+
+        if st.button(
+            _t("btn_clear_profile"),
+            type="secondary",
+            icon=":material/delete_outline:",
+            width="stretch",
+            key="profile_modal_clear",
+        ):
+            _clear_profile_fields()
+            st.session_state["_pending_toast"] = _t("profile_cleared_toast")
+            st.rerun()
+
+    _profile_dialog()
+
+
+def _open_scheme_ask_dialog(scheme_info: dict[str, Any]) -> None:
+    """Prompt for citizen details before evaluating a clicked scheme."""
+    lang = st.session_state.get("ui_lang", "en")
+    scheme_title = scheme_info["title_ta"] if lang == "ta" else scheme_info["title_en"]
+    ask_query = scheme_info["ask_ta"] if lang == "ta" else scheme_info["ask_en"]
+    dialog_title = _t("scheme_modal_title").format(scheme_title=scheme_title)
+
+    @st.dialog(dialog_title)
+    def _scheme_dialog() -> None:
+        st.caption(_t("scheme_modal_hint"))
+        profile_vals = _render_citizen_profile_fields(key_prefix="scheme_modal_")
+
+        if st.button(
+            _t("btn_check_eligibility"),
+            type="primary",
+            icon=":material/verified_user:",
+            width="stretch",
+            key="scheme_modal_submit",
+        ):
+            _save_profile_dict(profile_vals)
+            st.session_state["citizen_query"] = ask_query
+            st.session_state["_pending_scheme_ask_query"] = ask_query
+            st.rerun()
+
+    _scheme_dialog()
+
+
 def _render_header_with_lang() -> None:
-    """Render title and English | தமிழ் switcher side-by-side at the page top."""
-    title_col, lang_col = st.columns([4.2, 1], vertical_alignment="center")
+    """Render title, Citizen Profile pill, and English | தமிழ் switcher at the page top."""
+    title_col, profile_col, lang_col = st.columns([3.4, 1.35, 1.05], vertical_alignment="center")
     with title_col:
         st.title(_t("page_title"), icon=":material/account_balance:")
         st.caption(_t("page_subtitle"))
+    with profile_col:
+        chip_label, chip_icon = _format_profile_chip()
+        if st.button(
+            chip_label,
+            icon=chip_icon,
+            key="btn_top_profile",
+            type="secondary",
+            width="stretch",
+        ):
+            if not st.session_state.get("_dialog_opened_this_run"):
+                st.session_state["_dialog_opened_this_run"] = True
+                _seed_prefix_from_canonical("profile_modal_")
+                _open_profile_dialog()
     with lang_col:
         lang_options = ["English", "தமிழ்"]
         lang_map = {"English": "en", "தமிழ்": "ta"}
@@ -1324,15 +1842,90 @@ def _render_header_with_lang() -> None:
 
 # ── Home State ───────────────────────────────────────────────────────────────
 
+def _render_scheme_directory_row(
+    fname: str,
+    info: dict[str, Any],
+    *,
+    key_prefix: str,
+    idx: int,
+    lang: str,
+) -> None:
+    """Render a single Active, Indexed, or Closed scheme row with profile-aware Ask."""
+    title = info["title_ta"] if lang == "ta" else info["title_en"]
+    dept = info["dept_ta"] if lang == "ta" else info["dept_en"]
+    ask_query = info["ask_ta"] if lang == "ta" else info["ask_en"]
+    status = info.get("status", "indexed")
+
+    if status == "closed":
+        pill_class = "civic-closed-pill"
+        pill_label = html.escape(_t("scheme_status_closed"))
+        dot_html = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;opacity:0.75;"></span>'
+    elif status == "active":
+        pill_class = "civic-active-pill"
+        pill_label = html.escape(_t("scheme_status_active"))
+        dot_html = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;"></span>'
+    else:
+        pill_class = "civic-indexed-pill"
+        pill_label = html.escape(_t("scheme_status_indexed"))
+        dot_html = '<span style="width:6px;height:6px;border-radius:50%;background:currentColor;opacity:0.8;"></span>'
+
+    row_icon, row_info, row_status, row_action = st.columns(
+        [0.45, 5.2, 1.15, 1.3],
+        vertical_alignment="center",
+    )
+    with row_icon:
+        st.markdown(info["icon"])
+    with row_info:
+        st.markdown(
+            f'<div class="civic-scheme-title">{html.escape(title)}</div>'
+            f'<div class="civic-scheme-dept">{html.escape(dept)} · '
+            f'<code>{html.escape(fname)}</code></div>',
+            unsafe_allow_html=True,
+        )
+    with row_status:
+        st.markdown(
+            f'<span class="{pill_class}">{dot_html}{pill_label}</span>',
+            unsafe_allow_html=True,
+        )
+    with row_action:
+        if st.button(
+            _t("scheme_ask_btn"),
+            key=f"scheme_ask_{key_prefix}_{idx}",
+            type="secondary",
+            icon=":material/arrow_forward:",
+            width="stretch",
+        ):
+            if _has_citizen_profile():
+                _clear_previous_result()
+                st.session_state["_understood_profile"] = None
+                st.session_state["citizen_query"] = ask_query
+                _run_evaluation(_build_profile_payload(), ask_query, force_fresh=False)
+                st.rerun()
+            elif not st.session_state.get("_dialog_opened_this_run"):
+                st.session_state["_dialog_opened_this_run"] = True
+                _seed_prefix_from_canonical("scheme_modal_")
+                _open_scheme_ask_dialog(info)
+
+
 def _render_active_schemes_card() -> None:
-    """Render the Active Schemes directory card reflecting all indexed PDFs."""
+    """Render Active Schemes directory card and optional Closed / Archived section."""
     config = load_existing_config() or {}
     uploaded_files: list[str] = config.get("uploaded_files", [])
+    stored_metadata: dict[str, Any] = config.get("scheme_metadata") or {}
     lang = st.session_state.get("ui_lang", "en")
+
+    active_items: list[tuple[str, dict[str, Any]]] = []
+    closed_items: list[tuple[str, dict[str, Any]]] = []
+    for fname in uploaded_files:
+        info = _get_scheme_display_info(fname, stored_metadata)
+        if info.get("status") == "closed":
+            closed_items.append((fname, info))
+        else:
+            active_items.append((fname, info))
 
     with st.container(border=True):
         st.markdown(
-            f"#### :material/policy: {_t('active_schemes_heading')} ({len(uploaded_files)})"
+            f"#### :material/policy: {_t('active_schemes_heading')} ({len(active_items)})"
         )
         st.caption(_t("active_schemes_subheading"))
 
@@ -1340,47 +1933,34 @@ def _render_active_schemes_card() -> None:
             st.info(_t("no_schemes_home"), icon=":material/info:")
             return
 
-        active_label = html.escape(_t("scheme_status_active"))
-
-        for idx, fname in enumerate(uploaded_files):
-            info = _get_scheme_display_info(fname)
-            title = info["title_ta"] if lang == "ta" else info["title_en"]
-            dept = info["dept_ta"] if lang == "ta" else info["dept_en"]
-            ask_query = info["ask_ta"] if lang == "ta" else info["ask_en"]
-
-            row_icon, row_info, row_status, row_action = st.columns(
-                [0.45, 5.2, 1.15, 1.3],
-                vertical_alignment="center",
+        for idx, (fname, info) in enumerate(active_items):
+            _render_scheme_directory_row(
+                fname,
+                info,
+                key_prefix="active",
+                idx=idx,
+                lang=lang,
             )
-            with row_icon:
-                st.markdown(info["icon"])
-            with row_info:
-                st.markdown(
-                    f'<div class="civic-scheme-title">{html.escape(title)}</div>'
-                    f'<div class="civic-scheme-dept">{html.escape(dept)} · '
-                    f'<code>{html.escape(fname)}</code></div>',
-                    unsafe_allow_html=True,
-                )
-            with row_status:
-                st.markdown(
-                    f'<span class="civic-active-pill">'
-                    f'<span style="width:6px;height:6px;border-radius:50%;background:currentColor;"></span>'
-                    f'{active_label}</span>',
-                    unsafe_allow_html=True,
-                )
-            with row_action:
-                if st.button(
-                    _t("scheme_ask_btn"),
-                    key=f"scheme_ask_{idx}",
-                    type="secondary",
-                    icon=":material/arrow_forward:",
-                    width="stretch",
-                ):
-                    if _run_intake_pipeline(audio_bytes=None, raw_text=ask_query):
-                        st.rerun()
-
-            if idx < len(uploaded_files) - 1:
+            if idx < len(active_items) - 1:
                 st.divider()
+
+    if closed_items:
+        st.write("")
+        with st.container(border=True):
+            st.markdown(
+                f"#### :material/inventory_2: {_t('closed_schemes_heading')} ({len(closed_items)})"
+            )
+            st.caption(_t("closed_schemes_subheading"))
+            for idx, (fname, info) in enumerate(closed_items):
+                _render_scheme_directory_row(
+                    fname,
+                    info,
+                    key_prefix="closed",
+                    idx=idx,
+                    lang=lang,
+                )
+                if idx < len(closed_items) - 1:
+                    st.divider()
 
 
 def _render_home_state() -> None:
@@ -1443,72 +2023,7 @@ def _render_details_drawer() -> None:
     with st.expander(_t("details_expander"), expanded=expanded, icon=":material/edit:"):
         st.caption(_t("form_heading"))
 
-        st.text_input(_t("label_name"), key="citizen_name")
-
-        raw_age = st.session_state.get("citizen_age", 0)
-        age_val = int(raw_age) if raw_age else 0
-        age_display = max(0, min(120, age_val))
-        if raw_age != age_display:
-            st.session_state["citizen_age"] = age_display
-        st.number_input(
-            _t("label_age"),
-            min_value=0,
-            max_value=120,
-            step=1,
-            key="citizen_age",
-            help="0 = not specified",
-        )
-
-        current_district = st.session_state.get("citizen_district", "Not Specified")
-        district_idx = _district_selectbox_index(current_district)
-        st.selectbox(
-            _t("label_district"),
-            options=_DISTRICT_OPTIONS,
-            index=district_idx,
-            key="citizen_district",
-        )
-        if st.session_state.get("citizen_district") == "Other":
-            st.text_input(
-                _t("label_district_other"),
-                key="district_other_text",
-                placeholder="e.g. Puducherry",
-            )
-
-        st.text_input(_t("label_occupation"), key="citizen_occupation")
-
-        income_opts = [_t("income_toggle_monthly"), _t("income_toggle_yearly")]
-        current_mode = st.session_state.get("income_mode", "yearly")
-        default_toggle = income_opts[0] if current_mode == "monthly" else income_opts[1]
-
-        selected_mode = st.segmented_control(
-            _t("label_income"),
-            options=income_opts,
-            default=default_toggle,
-            selection_mode="single",
-            key="_income_toggle",
-            label_visibility="collapsed",
-        )
-        if selected_mode is None:
-            selected_mode = default_toggle
-        st.session_state["income_mode"] = "monthly" if selected_mode == income_opts[0] else "yearly"
-
-        if st.session_state["income_mode"] == "monthly":
-            st.number_input(
-                _t("income_toggle_monthly"),
-                min_value=0,
-                step=1000,
-                key="citizen_income_monthly",
-            )
-            annual_computed = int(st.session_state.get("citizen_income_monthly", 0)) * 12
-            st.caption(_t("income_annual_display").format(amount=annual_computed))
-            st.session_state["citizen_income"] = annual_computed
-        else:
-            st.number_input(
-                _t("label_income"),
-                min_value=0,
-                step=10000,
-                key="citizen_income",
-            )
+        drawer_vals = _render_citizen_profile_fields(key_prefix="drawer_")
 
         st.text_area(
             _t("label_query"),
@@ -1530,21 +2045,13 @@ def _render_details_drawer() -> None:
             width="stretch",
             key="btn_recheck",
         ):
+            _save_profile_dict(drawer_vals)
             _clear_previous_result()
             query_text = st.session_state.get("citizen_query", "").strip()
             if not query_text:
                 st.warning(_t("warn_empty_query"), icon=":material/warning:")
             else:
-                annual_income = _resolve_annual_income()
-                district = _resolve_district()
-                profile = {
-                    "name": st.session_state["citizen_name"].strip() or "Not specified",
-                    "age": int(st.session_state["citizen_age"]) or "Not specified",
-                    "district": district or "Not specified",
-                    "occupation": st.session_state["citizen_occupation"].strip() or "Not specified",
-                    "annual_family_income": annual_income if annual_income else "Not specified",
-                }
-                _run_evaluation(profile, query_text, force_fresh_inside)
+                _run_evaluation(_build_profile_payload(), query_text, force_fresh_inside)
 
 
 def _render_results_state() -> None:
@@ -1759,6 +2266,7 @@ def _render_results_state() -> None:
 
 def main() -> None:
     _init_session_state()
+    st.session_state["_dialog_opened_this_run"] = False
     _inject_civic_styles()
 
     pending_toast = st.session_state.pop("_pending_toast", None)
@@ -1768,18 +2276,23 @@ def main() -> None:
     _render_header_with_lang()
     _render_sidebar()
 
-    # Execute sidebar one-click demo preset if queued
+    # Execute queued runs (sidebar preset, profile modal re-check, or scheme modal ask)
     if st.session_state.pop("_pending_preset_run", False):
         query_text = st.session_state.get("citizen_query", "").strip()
         if query_text:
-            profile = {
-                "name": st.session_state["citizen_name"].strip() or "Not specified",
-                "age": int(st.session_state["citizen_age"]) or "Not specified",
-                "district": _resolve_district() or "Not specified",
-                "occupation": st.session_state["citizen_occupation"].strip() or "Not specified",
-                "annual_family_income": _resolve_annual_income() or "Not specified",
-            }
-            _run_evaluation(profile, query_text, force_fresh=False)
+            _run_evaluation(_build_profile_payload(), query_text, force_fresh=False)
+
+    if st.session_state.pop("_pending_profile_recheck", False):
+        query_text = st.session_state.get("citizen_query", "").strip()
+        if query_text:
+            _clear_previous_result()
+            _run_evaluation(_build_profile_payload(), query_text, force_fresh=False)
+
+    pending_scheme_query = st.session_state.pop("_pending_scheme_ask_query", None)
+    if pending_scheme_query:
+        _clear_previous_result()
+        st.session_state["_understood_profile"] = None
+        _run_evaluation(_build_profile_payload(), pending_scheme_query, force_fresh=False)
 
     has_active_verdict = (
         st.session_state.get("rag_result") is not None
